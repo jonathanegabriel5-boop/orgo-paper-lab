@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Orgo Paper Lab</title>
+    <link rel="stylesheet" href="styles.css?v=20260714f">
+  </head>
+  <body>
+    <main class="app-shell">
+      <aside class="library" aria-label="Orgo Paper Lab library">
+        <div class="brand">
+          <button id="themeToggle" class="brand-mark" type="button" aria-label="Toggle dark mode" title="Toggle dark mode">
+            <svg viewBox="0 0 64 64">
+              <polygon points="32,7 54,19 54,45 32,57 10,45 10,19"></polygon>
+              <text x="32" y="38">OPL</text>
+            </svg>
+          </button>
+          <div>
+            <h1>Orgo Paper Lab</h1>
+            <p>Exam-style organic chemistry reactions</p>
+          </div>
+        </div>
+
+        <div class="library-search">
+          <input id="librarySearch" type="search" placeholder="Search molecules or reactions" autocomplete="off" aria-label="Search molecules or reactions">
+        </div>
+
+        <section id="searchSection" class="tool-section search-section" hidden>
+          <div class="section-title">Search Results</div>
+          <div id="searchResults" class="tile-list"></div>
+        </section>
+
+        <section class="tool-section library-section">
+          <div class="section-title">Starting Reagents</div>
+          <div id="startingMaterials" class="tile-list"></div>
+        </section>
+
+        <section class="tool-section library-section">
+          <div class="section-title">Arrow Reagents</div>
+          <div id="reagents" class="tile-list"></div>
+        </section>
+
+        <div class="sidebar-footer">
+          <button id="openBuilder" class="secondary-button" type="button">Manufacture Molecule</button>
+        </div>
+      </aside>
+
+      <section class="lab">
+        <header class="lab-header">
+          <div>
+            <h2>Paper Workspace</h2>
+            <p>Build an exam-style reaction: starting reagent, fixed arrow, arrow reagents, product.</p>
+          </div>
+          <div class="lab-actions">
+            <div class="lab-settings" aria-label="Workspace settings">
+              <label><input id="assumeExcess" type="checkbox"> Excess</label>
+              <label><input id="showCompatibleReagents" type="checkbox"> Compatible</label>
+              <label><input id="stepwiseMode" type="checkbox"> Stepwise</label>
+            </div>
+            <button id="checkReaction" class="primary-button" type="button">Run Reaction</button>
+            <button id="resetLab" class="icon-button" type="button" aria-label="Reset workspace" title="Reset workspace">↺</button>
+          </div>
+        </header>
+
+        <div id="workspace" class="workspace" aria-label="Drag molecules and reaction arrows here">
+          <div class="drop-hint">
+            <span>Drop a starting reagent into the left box, then drop arrow reagents onto the arrow.</span>
+          </div>
+
+          <section class="notes-panel" aria-label="Reaction notes">
+            <h2>Reaction Notes</h2>
+            <div id="reactionOutput" class="reaction-output">
+              Drop a starting reagent into the left box, then add arrow reagents directly onto the arrow.
+            </div>
+            <button id="switchReaction" class="switch-reaction-button" type="button" hidden>Switch starting material and arrow reagent</button>
+          </section>
+        </div>
+      </section>
+    </main>
+
+    <div id="builderOverlay" class="builder-overlay" hidden>
+      <section class="builder" aria-label="Manufacture molecule">
+        <header class="builder-header">
+          <div>
+            <h2>Manufacture Molecule</h2>
+            <p>Draw a molecule, then add it to the library.</p>
+          </div>
+          <button class="icon-button" type="button" data-close="builder" aria-label="Close molecule manufacturer">×</button>
+        </header>
+
+        <div class="builder-body">
+          <aside class="builder-tools manufacture-tools">
+            <div class="section-title">Actions</div>
+            <button id="clearBuilder" class="secondary-button" type="button">Clear Sketch</button>
+          </aside>
+
+          <div class="builder-paper">
+            <div id="jsmeContainer" class="jsme-container"></div>
+            <div id="jsmeLoading" class="jsme-loading">Open Manufacture Molecule to start JSME.</div>
+            <div id="builderPreview" class="builder-preview" hidden></div>
+          </div>
+
+          <aside class="builder-form">
+            <label>
+              <span>Add to</span>
+              <select id="customDestination">
+                <option value="material">Starting reagents</option>
+                <option value="reagent">Arrow reagents</option>
+                <option value="bases">Bases</option>
+                <option value="acyl">Acyl substitution</option>
+              </select>
+            </label>
+            <button id="saveCustom" class="primary-button" type="button">Add to Library</button>
+          </aside>
+        </div>
+      </section>
+    </div>
+
+    <div class="hidden-runtime-fields" aria-hidden="true">
+      <strong id="selectedAtomLabel">JSME sketcher</strong>
+      <span id="valenceStatus">Loading molecule editor</span>
+      <input id="nameInput" type="text" tabindex="-1">
+      <button id="buildFromName" type="button" tabindex="-1">Load SMILES</button>
+      <span id="inferredName">Resolved when saved</span>
+      <span id="inferredFormula">Draw or paste a structure</span>
+      <span id="inferredClass">JSME drawing export</span>
+    </div>
+
+    <div id="snapshotContainer" class="snapshot-container" aria-hidden="true"></div>
+
+    <script>
+      function jsmeOnLoad() {
+        window.paperLabJSMEReady = true;
+      }
+    </script>
+    <script src="vendor/jsme/jsme.nocache.js"></script>
+    <script src="app.js?v=20260714f"></script>
+  </body>
+</html>

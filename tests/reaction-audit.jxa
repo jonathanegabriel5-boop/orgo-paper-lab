@@ -1,0 +1,1318 @@
+ObjC.import("Foundation");
+
+const noop = function () {};
+const mockClassList = { add: noop, remove: noop, toggle: noop, contains: function () { return false; } };
+const mockElement = {
+  hidden: true,
+  innerHTML: "",
+  textContent: "",
+  className: "",
+  classList: mockClassList,
+  dataset: {},
+  style: {},
+  addEventListener: noop,
+  appendChild: function (child) { this.lastChild = child; },
+  querySelector: function () { return mockElement; },
+  querySelectorAll: function () { return []; },
+  getBoundingClientRect: function () { return { left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 }; }
+};
+
+var document = {
+  querySelector: function () { return mockElement; },
+  querySelectorAll: function () { return []; },
+  createElement: function () { return Object.assign({}, mockElement, { innerHTML: "", setAttribute: noop }); },
+  addEventListener: noop,
+  body: { classList: mockClassList },
+  activeElement: null
+};
+var window = {
+  setTimeout: noop,
+  requestAnimationFrame: function (fn) { fn(); },
+  JSApplet: null,
+  localStorage: { getItem: function () { return null; }, setItem: noop }
+};
+
+const source = $.NSString.stringWithContentsOfFileEncodingError("/Users/jonathangabriel/Coding/orgo-lab/app.js", $.NSUTF8StringEncoding, null).js;
+eval(source.split("workspace.addEventListener")[0]
+  .replace("const reagents = [", "var reagents = [")
+  .replace("const reagentCategories = [", "var reagentCategories = [")
+  .replace("const state = {", "var state = {"));
+
+let cases = 0;
+
+function fail(message) {
+  throw new Error(message);
+}
+
+function audit(name, fn) {
+  try {
+    state.assumeExcess = false;
+    state.showCompatibleReagents = false;
+    state.stepwiseMode = false;
+    state.arrowReagents = [];
+    state.stepwiseReagents = { top: [], bottom: [] };
+    state.lastRunKey = "";
+    fn();
+    cases += 1;
+  } catch (error) {
+    fail(`${name}: ${error.message}`);
+  }
+}
+
+function custom(id, name, graph) {
+  const inferred = inferMolecule(graph);
+  return annotateMolecule({ id, name, formula: inferred.formula, functionalClass: inferred.functionalClass, svg: "custom", graph });
+}
+
+function productParts(product) {
+  if (!product) return [];
+  return product.svg === "composite" ? product.products : [product];
+}
+
+function expectProduct(product, label) {
+  if (!product || product.noProduct) fail(`${label}: expected a product.`);
+  productParts(product).forEach((part, index) => {
+    if (!part.graph) fail(`${label}: product ${index + 1} is missing a graph.`);
+    const errors = validateProductGraph(part.graph);
+    if (errors.length) fail(`${label}: invalid product graph ${errors.join("; ")}`);
+  });
+  return product;
+}
+
+function expectNoReaction(product, label) {
+  if (product && !product.noProduct) fail(`${label}: expected no reaction, got ${product.name || product.functionalClass}.`);
+}
+
+function expectClass(product, expected, label) {
+  expectProduct(product, label);
+  if (!productParts(product).some((part) => part.functionalClass === expected || (part.functionalGroups || []).includes(expected))) {
+    fail(`${label}: expected ${expected}, got ${productParts(product).map((part) => part.functionalClass).join(", ")}.`);
+  }
+}
+
+function expectAnyGroup(product, groups, label) {
+  expectProduct(product, label);
+  const found = productParts(product).flatMap((part) => [part.functionalClass, ...(part.functionalGroups || [])]);
+  if (!groups.some((group) => found.includes(group))) fail(`${label}: expected one of ${groups.join(", ")}; got ${found.join(", ")}.`);
+}
+
+function expectChargeNearCounterion(product, chargedElement, counterElement, label) {
+  expectProduct(product, label);
+  const graph = layoutGraphForRendering(productParts(product)[0].graph);
+  const charged = graph.atoms.find((atom) => atom.element === chargedElement && atom.charge < 0);
+  const counter = graph.atoms.find((atom) => atom.element === counterElement && atom.charge > 0);
+  if (!charged || !counter) fail(`${label}: expected ${chargedElement}- / ${counterElement}+ ion pair.`);
+  if (graph.bonds.some((bond) => sameBond(bond, charged.id, counter.id))) fail(`${label}: counterion should not be covalently bonded.`);
+  if (Math.hypot(charged.x - counter.x, charged.y - counter.y) > 95) fail(`${label}: counterion is too far from the charged atom.`);
+}
+
+function expectBondOrder(product, order, label) {
+  expectProduct(product, label);
+  if (!productParts(product).some((part) => part.graph.bonds.some((bond) => bond.order === order && bothElements(part.graph, bond, "C", "C")))) {
+    fail(`${label}: expected a C-C ${order} bond.`);
+  }
+}
+
+function expectNoBondOrder(product, order, label) {
+  expectProduct(product, label);
+  if (productParts(product).some((part) => part.graph.bonds.some((bond) => bond.order === order && bothElements(part.graph, bond, "C", "C")))) {
+    fail(`${label}: should not contain a C-C ${order} bond.`);
+  }
+}
+
+function expectProductCount(product, count, label) {
+  expectProduct(product, label);
+  const actual = productParts(product).length;
+  if (actual !== count) fail(`${label}: expected ${count} product drawings, got ${actual}.`);
+}
+
+function expectSideProductFormula(product, formula, label) {
+  expectProduct(product, label);
+  if (!product.sideProducts?.some((item) => item.formula === formula)) fail(`${label}: expected ${formula} as a side product.`);
+}
+
+function expectNoteIncludes(product, words, label) {
+  expectProduct(product, label);
+  const note = product.note || "";
+  words.forEach((word) => {
+    if (!note.toLowerCase().includes(word.toLowerCase())) fail(`${label}: note should mention ${word}.`);
+  });
+}
+
+function stereoBondCount(product) {
+  return productParts(product).reduce((sum, part) => {
+    return sum + part.graph.bonds.filter((bond) => ["wedge", "dash"].includes(bond.stereo)).length;
+  }, 0);
+}
+
+function expectSulfurSubstituentsSeparated(product, label) {
+  expectProduct(product, label);
+  const graph = layoutGraphForRendering(productParts(product)[0].graph);
+  const sulfur = graph.atoms.find((atom) => atom.element === "S");
+  if (!sulfur) fail(`${label}: expected a sulfur atom.`);
+  const attached = bondsForAtom(graph, sulfur.id).map((bond) => otherAtom(graph, bond, sulfur.id)).filter(Boolean);
+  if (attached.length < 4) fail(`${label}: sulfur should show four explicit attached groups.`);
+  for (let i = 0; i < attached.length; i += 1) {
+    for (let j = i + 1; j < attached.length; j += 1) {
+      if (Math.hypot(attached[i].x - attached[j].x, attached[i].y - attached[j].y) < 34) {
+        fail(`${label}: sulfur substituents are overlapping.`);
+      }
+    }
+  }
+}
+
+function expectRegularFiveMemberAcetalRing(product, label) {
+  expectProduct(product, label);
+  const graph = layoutGraphForRendering(productParts(product)[0].graph);
+  const ring = findFiveMemberAcetalRings(graph)[0];
+  if (!ring) fail(`${label}: expected a five-member acetal ring.`);
+  const lengths = ring.map((id, index) => {
+    const a = atomById(graph, id);
+    const b = atomById(graph, ring[(index + 1) % ring.length]);
+    return Math.hypot(a.x - b.x, a.y - b.y);
+  });
+  const spread = Math.max(...lengths) - Math.min(...lengths);
+  if (spread > 2) fail(`${label}: five-member ring bond lengths should be uniform; spread was ${spread.toFixed(1)}.`);
+}
+
+function expectRegularAcetalRing(product, size, label) {
+  expectProduct(product, label);
+  const graph = layoutGraphForRendering(productParts(product)[0].graph);
+  const ring = findAcetalRings(graph, [size])[0];
+  if (!ring) fail(`${label}: expected a ${size}-member acetal ring.`);
+  const lengths = ring.map((id, index) => {
+    const a = atomById(graph, id);
+    const b = atomById(graph, ring[(index + 1) % ring.length]);
+    return Math.hypot(a.x - b.x, a.y - b.y);
+  });
+  const spread = Math.max(...lengths) - Math.min(...lengths);
+  if (spread > 2) fail(`${label}: ${size}-member ring bond lengths should be uniform; spread was ${spread.toFixed(1)}.`);
+  let closestNonbonded = 999;
+  graph.atoms.forEach((atom, index) => {
+    graph.atoms.slice(index + 1).forEach((other) => {
+      if (graph.bonds.some((bond) => sameBond(bond, atom.id, other.id))) return;
+      closestNonbonded = Math.min(closestNonbonded, Math.hypot(atom.x - other.x, atom.y - other.y));
+    });
+  });
+  if (closestNonbonded < 34) fail(`${label}: ${size}-member ring drawing has overlapping nonbonded atoms (${closestNonbonded.toFixed(1)} px apart).`);
+}
+
+function atomCount(product, element) {
+  return productParts(product).reduce((sum, part) => sum + part.graph.atoms.filter((atom) => atom.element === element).length, 0);
+}
+
+function makeHydroxyKetone() {
+  const graph = graphFromSpec({ n: 4, group: "ketone", loc: 2 });
+  addAttachedAtomAtBestAngle(graph, "a4", "O", "single");
+  return custom("test-hydroxy-ketone", "4-hydroxybutan-2-one", graph);
+}
+
+function benzene() {
+  const radius = 58;
+  const atoms = [];
+  const bonds = [];
+  for (let index = 0; index < 6; index += 1) {
+    const angle = index * Math.PI / 3;
+    atoms.push({ id: `ph${index + 1}`, element: "C", x: Math.cos(angle) * radius, y: Math.sin(angle) * radius });
+  }
+  for (let index = 0; index < 6; index += 1) {
+    bonds.push({ id: `pb${index + 1}`, from: `ph${index + 1}`, to: `ph${(index + 1) % 6 + 1}`, order: index % 2 === 0 ? "double" : "single" });
+  }
+  return custom("test-benzene", "benzene", { atoms, bonds, selectedAtomId: "ph1", history: [] });
+}
+
+audit("sidebar acid list matches class reagent set", function () {
+  if (reagents.some((item) => item.id === "hoac")) fail("HOAc should not be a built-in sidebar reagent.");
+  const acidCategory = reagentCategories.find((item) => item.id === "acids");
+  if (acidCategory?.reagentIds.includes("hoac")) fail("HOAc should not appear in the Acids sidebar category.");
+});
+
+audit("compatible reagent previews fail closed without breaking sidebar rendering", function () {
+  state.starting = custom("test-compatible-starting", "prop-1-ene", graphFromSpec({ n: 3, group: "alkene", loc: 1 }));
+  state.showCompatibleReagents = true;
+  reagents.forEach((item) => {
+    const result = reagentIsCompatibleWithCurrentStarting(item);
+    if (typeof result !== "boolean") fail(`${item.id} compatibility did not return a boolean.`);
+  });
+  state.showCompatibleReagents = false;
+  state.starting = null;
+});
+
+audit("HCl and HBr replace arrow contents instead of behaving like sticky conditions", function () {
+  state.arrowReagents = [];
+  addReagentToArrow("h2so4");
+  addReagentToArrow("hbr");
+  if (state.arrowReagents.join(",") !== "hbr") fail("HBr should replace existing arrow reagents/conditions.");
+  addReagentToArrow("naoh");
+  addReagentToArrow("hcl");
+  if (state.arrowReagents.join(",") !== "hcl") fail("HCl should replace existing arrow reagents/conditions.");
+  addReagentToArrow("h2so4");
+  if (state.arrowReagents.join(",") !== "h2so4") fail("Condition reagents should replace HCl/HBr instead of attaching to them.");
+  state.arrowReagents = [];
+});
+
+audit("carboxylic acid plus sodium hydroxide gives carboxylate", function () {
+  const aceticAcid = custom("test-acetic-acid", "ethanoic acid", graphFromSpec({ n: 2, group: "carboxylic acid", loc: 1 }));
+  const product = applyReactionRules(aceticAcid, ["naoh"]);
+  expectClass(product, "carboxylate", "acetic acid + NaOH");
+  expectChargeNearCounterion(product, "O", "Na", "acetic acid + NaOH");
+});
+
+audit("aldehydes do not react with pyridine alone", function () {
+  const propanal = custom("test-propanal-pyridine", "propanal", graphFromSpec({ n: 3, group: "aldehyde", loc: 1 }));
+  expectNoReaction(applyReactionRules(propanal, ["pyridine"]), "aldehyde + pyridine");
+});
+
+audit("LDA deprotonates alcohol before ketone alpha C-H under one equivalent", function () {
+  const product = applyReactionRules(makeHydroxyKetone(), ["lda"]);
+  expectClass(product, "alkoxide", "hydroxy ketone + LDA");
+  if (findEnolateCenter(product.graph)) fail("LDA should not skip the more acidic alcohol proton on first equivalent.");
+  expectChargeNearCounterion(product, "O", "Li", "hydroxy ketone + LDA");
+});
+
+audit("mixed acid and base arrow reagents quench instead of running the organic reaction", function () {
+  const acetone = custom("test-acetone-lda-acid-quench", "acetone", graphFromSpec({ n: 3, group: "ketone", loc: 2 }));
+  expectNoReaction(applyReactionRules(acetone, ["lda", "tsoh"]), "acetone + LDA/TsOH");
+  expectNoReaction(applyReactionRules(acetone, ["lda", "h3o"]), "acetone + LDA/H3O+");
+  expectNoReaction(applyReactionRules(acetone, ["naoh", "hcl"]), "acetone + NaOH/HCl");
+});
+
+audit("two equivalents of base can deprotonate two acidic sites", function () {
+  const product = applyReactionRules(makeHydroxyKetone(), ["lda", "lda"]);
+  expectProduct(product, "hydroxy ketone + 2 LDA");
+  if (!findEnolateCenter(product.graph)) fail("Second LDA equivalent should form the enolate after alcohol deprotonation.");
+  if (product.graph.atoms.filter((atom) => atom.charge < 0).length < 2) fail("Two equivalents should leave two anionic sites in this test molecule.");
+});
+
+audit("amine protonates with hydronium", function () {
+  const ethylamine = custom("test-ethylamine", "ethylamine", {
+    atoms: [
+      { id: "c1", element: "C", x: 0, y: 0 },
+      { id: "c2", element: "C", x: 58, y: 34 },
+      { id: "n1", element: "N", x: 116, y: 0 }
+    ],
+    bonds: [
+      { id: "b1", from: "c1", to: "c2", order: "single" },
+      { id: "b2", from: "c2", to: "n1", order: "single" }
+    ]
+  });
+  const product = applyReactionRules(ethylamine, ["h3o"]);
+  expectClass(product, "ammonium", "ethylamine + H3O+");
+  if (!product.graph.atoms.some((atom) => atom.element === "N" && atom.charge > 0)) fail("amine should become ammonium.");
+});
+
+audit("1-butene HBr gives Markovnikov alkyl bromide with racemic stereochemistry", function () {
+  const butene = custom("test-butene-hbr", "but-1-ene", graphFromSpec({ n: 4, group: "alkene", loc: 1 }));
+  const product = applyReactionRules(butene, ["hbr"]);
+  expectProductCount(product, 2, "1-butene + HBr");
+  if (atomCount(product, "Br") !== 2) fail("Each HBr product should contain bromine.");
+  if (stereoBondCount(product) < 2) fail("1-butene + HBr should show wedge/dash products at the new stereocenter.");
+});
+
+audit("acid-catalyzed hydration works as H2O plus H3O workup", function () {
+  const propene = custom("test-propene-water", "prop-1-ene", graphFromSpec({ n: 3, group: "alkene", loc: 1 }));
+  const product = applyReactionRules(propene, ["h2o", "h3o"]);
+  expectAnyGroup(product, ["secondary alcohol", "alcohol"], "propene + H2O/H3O+");
+  expectAnyGroup(applyReactionRules(propene, ["h2o", "h2so4"]), ["secondary alcohol", "alcohol"], "propene + H2O/H2SO4");
+  expectAnyGroup(applyReactionRules(propene, ["h2o", "tsoh"]), ["secondary alcohol", "alcohol"], "propene + H2O/TsOH");
+});
+
+audit("hydroboration oxidation is anti-Markovnikov and only draws real stereocenters", function () {
+  const propene = custom("test-propene-hb", "prop-1-ene", graphFromSpec({ n: 3, group: "alkene", loc: 1 }));
+  const product = applyReactionRules(propene, ["bh3-h2o2"]);
+  expectAnyGroup(product, ["primary alcohol", "alcohol"], "propene + hydroboration");
+  if (productParts(product).some((part) => part.graph.atoms.some((atom) => atom.element === "H"))) fail("Hydroboration should not draw an added H when that carbon is not a stereocenter.");
+});
+
+audit("bromination of 1-butene gives one stereocenter and a racemic pair", function () {
+  const butene = custom("test-butene-br2", "but-1-ene", graphFromSpec({ n: 4, group: "alkene", loc: 1 }));
+  const product = applyReactionRules(butene, ["br2"]);
+  expectProductCount(product, 2, "1-butene + Br2");
+  if (atomCount(product, "Br") !== 4) fail("Each dibromide product should contain two bromines.");
+  if (stereoBondCount(product) !== 2) fail("Only the secondary bromide should be wedge/dash across the racemic pair.");
+});
+
+audit("bromination of internal alkenes shows both new stereocenters when appropriate", function () {
+  const pent2ene = custom("test-pent-2-ene-br2", "pent-2-ene", graphFromSpec({ n: 5, group: "alkene", loc: 2 }));
+  const product = applyReactionRules(pent2ene, ["br2"]);
+  expectProductCount(product, 2, "pent-2-ene + Br2");
+  if (stereoBondCount(product) !== 4) fail("Pent-2-ene dibromination should draw both new stereocenters across the enantiomeric pair.");
+});
+
+audit("aromatic phenyl rings are not treated as ordinary alkenes", function () {
+  expectNoReaction(applyReactionRules(benzene(), ["bh3-h2o2"]), "benzene + hydroboration");
+  expectNoReaction(applyReactionRules(benzene(), ["mcpba"]), "benzene + mCPBA");
+});
+
+audit("mCPBA epoxidizes alkene and epoxide opens with hydroxide", function () {
+  const butene = custom("test-butene-epox", "but-1-ene", graphFromSpec({ n: 4, group: "alkene", loc: 1 }));
+  const epoxide = applyReactionRules(butene, ["mcpba"]);
+  expectClass(epoxide, "epoxide", "butene + mCPBA");
+  const opened = applyReactionRules(productParts(epoxide)[0], ["naoh"]);
+  expectProduct(opened, "epoxide + NaOH");
+  if (!opened.functionalClass.includes("diol") && !(opened.functionalGroups || []).includes("primary alcohol")) fail("Hydroxide opening should produce an alcohol/diol-type product.");
+  expectChargeNearCounterion(opened, "O", "Na", "basic epoxide opening");
+  const workedUp = applyReactionRules(opened, ["h3o"]);
+  expectProduct(workedUp, "epoxide opening alkoxide + H3O+");
+  if (workedUp.graph.atoms.some((atom) => atom.charge < 0 || ["Na", "Li", "K", "Mg", "Cu"].includes(atom.element))) fail("Acid workup should protonate the epoxide-opening alkoxide and remove the counterion.");
+});
+
+audit("primary and secondary alcohol oxidations use the correct oxidation level", function () {
+  const propanol = custom("test-propanol", "propan-1-ol", graphFromSpec({ n: 3, group: "alcohol", loc: 1 }));
+  const pccAldehyde = applyReactionRules(propanol, ["pcc"]);
+  expectClass(pccAldehyde, "aldehyde", "primary alcohol + PCC");
+  if (!pccAldehyde.graph.atoms.some((atom) => atom.element === "H")) fail("Primary alcohol oxidation to aldehyde should draw the aldehyde H explicitly.");
+  expectClass(applyReactionRules(propanol, ["jones"]), "carboxylic acid", "primary alcohol + Jones");
+  const isopropanol = custom("test-isopropanol", "propan-2-ol", graphFromSpec({ n: 3, group: "alcohol", loc: 2 }));
+  expectClass(applyReactionRules(isopropanol, ["swern"]), "ketone", "secondary alcohol + Swern");
+  const aceticAcid = custom("test-acid-not-alcohol", "ethanoic acid", graphFromSpec({ n: 2, group: "carboxylic acid", loc: 1 }));
+  expectNoReaction(applyReactionRules(aceticAcid, ["pcc"]), "carboxylic acid + PCC");
+  expectNoReaction(applyReactionRules(aceticAcid, ["swern"]), "carboxylic acid + Swern");
+});
+
+audit("aldehyde hydride reduction gives alkoxide before acidic workup", function () {
+  const propanal = custom("test-propanal", "propanal", graphFromSpec({ n: 3, group: "aldehyde", loc: 1 }));
+  const product = applyReactionRules(propanal, ["nabh4"]);
+  expectClass(product, "alkoxide", "propanal + NaBH4");
+  expectChargeNearCounterion(product, "O", "Na", "propanal + NaBH4 alkoxide");
+  if (product.graph.atoms.some((atom) => atom.element === "H")) fail("Reduced aldehyde should not keep the explicit aldehyde H.");
+  expectAnyGroup(applyReactionRules(propanal, ["nabh4", "h3o"]), ["primary alcohol", "alcohol"], "propanal + NaBH4/H3O+");
+});
+
+audit("stepwise hydride then acid workup carries the alkoxide intermediate forward", function () {
+  const propanal = custom("test-stepwise-propanal", "propanal", graphFromSpec({ n: 3, group: "aldehyde", loc: 1 }));
+  state.starting = propanal;
+  state.stepwiseMode = true;
+  state.stepwiseReagents = { top: ["lialh4"], bottom: ["h3o"] };
+  const preview = currentReactionPreview();
+  expectAnyGroup(preview?.product, ["primary alcohol", "alcohol"], "stepwise propanal + LiAlH4 then H3O+");
+  if (!/Step 1:/.test(preview.note) || !/Step 2:/.test(preview.note)) fail("stepwise preview should describe both steps.");
+  state.stepwiseMode = false;
+  state.starting = null;
+  state.stepwiseReagents = { top: [], bottom: [] };
+});
+
+audit("unsymmetrical ketone reduction draws racemic alkoxide before workup", function () {
+  const butanone = custom("test-butanone", "butan-2-one", graphFromSpec({ n: 4, group: "ketone", loc: 2 }));
+  const product = applyReactionRules(butanone, ["nabh4"]);
+  expectProductCount(product, 2, "butan-2-one + NaBH4");
+  if (stereoBondCount(product) < 2) fail("A newly stereogenic secondary alkoxide should be drawn as wedge/dash enantiomers.");
+  productParts(product).forEach((part) => expectChargeNearCounterion(part, "O", "Na", "butan-2-one NaBH4 alkoxide enantiomer"));
+  const workedUp = applyReactionRules(butanone, ["nabh4", "h3o"]);
+  expectProductCount(workedUp, 2, "butan-2-one + NaBH4/H3O+");
+  if (productParts(workedUp).some((part) => part.graph.atoms.some((atom) => atom.charge < 0 || ["Na", "Li", "K", "Mg", "Cu"].includes(atom.element)))) fail("Acid workup should protonate racemic alkoxide products and remove counterions.");
+});
+
+audit("amide reduces with LiAlH4 but not NaBH4", function () {
+  const acidChloride = applyReactionRules(custom("test-acid-for-amide", "ethanoic acid", graphFromSpec({ n: 2, group: "carboxylic acid", loc: 1 })), ["socl2"]);
+  const amide = applyReactionRules(acidChloride, ["nh3", "nh3"]);
+  expectClass(amide, "amide", "acid chloride + ammonia");
+  expectClass(applyReactionRules(amide, ["lialh4"]), "amine", "amide + LiAlH4");
+  expectNoReaction(applyReactionRules(amide, ["nabh4"]), "amide + NaBH4");
+});
+
+audit("acid chloride reacts with water alcohol amine and hydride", function () {
+  const acidChloride = applyReactionRules(custom("test-acetic-acid-chloride", "ethanoic acid", graphFromSpec({ n: 2, group: "carboxylic acid", loc: 1 })), ["socl2"]);
+  expectClass(acidChloride, "acid chloride", "acid + SOCl2");
+  expectClass(applyReactionRules(acidChloride, ["h2o"]), "carboxylic acid", "acid chloride + water");
+  expectNoReaction(applyReactionRules(acidChloride, ["etoh"]), "acid chloride + one equivalent neutral ethanol without base");
+  expectClass(applyReactionRules(acidChloride, ["etoh", "pyridine"]), "ester", "acid chloride + ethanol/pyridine");
+  expectNoReaction(applyReactionRules(acidChloride, ["nh3"]), "acid chloride + one equivalent ammonia");
+  expectClass(applyReactionRules(acidChloride, ["nh3", "nh3"]), "amide", "acid chloride + two equivalents ammonia");
+  const hydride = applyReactionRules(acidChloride, ["lialh4"]);
+  expectClass(hydride, "alkoxide", "acid chloride + LiAlH4");
+  expectChargeNearCounterion(hydride, "O", "Li", "acid chloride LiAlH4 alkoxide");
+  expectAnyGroup(applyReactionRules(acidChloride, ["lialh4", "h3o"]), ["primary alcohol", "alcohol"], "acid chloride + LiAlH4/H3O+");
+});
+
+audit("organolithium and Grignard reagents add to carbonyls unless quenched", function () {
+  const acetone = custom("test-acetone-memgbr", "acetone", graphFromSpec({ n: 3, group: "ketone", loc: 2 }));
+  const grignard = applyReactionRules(acetone, ["memgbr"]);
+  expectClass(grignard, "alkoxide", "acetone + methylmagnesium bromide");
+  expectChargeNearCounterion(grignard, "O", "Mg", "Grignard carbonyl addition alkoxide");
+  if (atomCount(grignard, "C") !== 4) fail("Grignard carbonyl addition should add one methyl carbon.");
+
+  const propanal = custom("test-propanal-meli", "propanal", graphFromSpec({ n: 3, group: "aldehyde", loc: 1 }));
+  const organolithium = applyReactionRules(propanal, ["meli"]);
+  expectProductCount(organolithium, 2, "propanal + methyl lithium racemic alkoxide");
+  productParts(organolithium).forEach((part) => expectChargeNearCounterion(part, "O", "Li", "organolithium alkoxide enantiomer"));
+  if (atomCount(organolithium, "C") !== 8) fail("Both organolithium enantiomer drawings should each add one methyl carbon.");
+
+  const ethanol = custom("test-ethanol-meli-quench", "ethanol", graphFromSpec({ n: 2, group: "alcohol", loc: 1 }));
+  const quenched = applyReactionRules(ethanol, ["meli"]);
+  expectClass(quenched, "alkoxide", "ethanol + methyl lithium quench");
+  expectChargeNearCounterion(quenched, "O", "Li", "organolithium acidic quench alkoxide");
+  if (atomCount(quenched, "C") !== 2) fail("Methyl lithium should be quenched by alcohol before adding carbon.");
+});
+
+function ethylAcetate() {
+  return custom("test-ethyl-acetate", "ethyl acetate", {
+    atoms: [
+      { id: "c1", element: "C", x: 0, y: 42 },
+      { id: "c2", element: "C", x: 62, y: 0 },
+      { id: "o1", element: "O", x: 62, y: -58 },
+      { id: "o2", element: "O", x: 124, y: 42 },
+      { id: "c3", element: "C", x: 186, y: 0 },
+      { id: "c4", element: "C", x: 248, y: 42 }
+    ],
+    bonds: [
+      { id: "b1", from: "c1", to: "c2", order: "single" },
+      { id: "b2", from: "c2", to: "o1", order: "double" },
+      { id: "b3", from: "c2", to: "o2", order: "single" },
+      { id: "b4", from: "o2", to: "c3", order: "single" },
+      { id: "b5", from: "c3", to: "c4", order: "single" }
+    ]
+  });
+}
+
+function acetamide() {
+  return custom("test-acetamide-organometallic", "acetamide", {
+    atoms: [
+      { id: "c1", element: "C", x: 0, y: 42 },
+      { id: "c2", element: "C", x: 62, y: 0 },
+      { id: "o1", element: "O", x: 62, y: -58 },
+      { id: "n1", element: "N", x: 124, y: 42 }
+    ],
+    bonds: [
+      { id: "b1", from: "c1", to: "c2", order: "single" },
+      { id: "b2", from: "c2", to: "o1", order: "double" },
+      { id: "b3", from: "c2", to: "n1", order: "single" }
+    ]
+  });
+}
+
+audit("esters and carboxylic acid derivatives follow class-scope organometallic rules", function () {
+  const ester = ethylAcetate();
+  const lah = applyReactionRules(ester, ["lialh4"]);
+  expectClass(lah, "alkoxide", "ester + LiAlH4");
+  expectChargeNearCounterion(lah, "O", "Li", "ester LiAlH4 alkoxide");
+  if (atomCount(lah, "C") !== 2 || atomCount(lah, "O") !== 1) fail("LiAlH4 ester reduction should remove the alkoxy fragment and reduce the acyl side to an alkoxide.");
+
+  const grignard = applyReactionRules(ester, ["memgbr"]);
+  expectClass(grignard, "alkoxide", "ester + methylmagnesium bromide");
+  expectChargeNearCounterion(grignard, "O", "Mg", "ester Grignard tertiary alkoxide");
+  if (atomCount(grignard, "C") !== 4 || atomCount(grignard, "O") !== 1) fail("Grignard ester double addition should add two methyl groups and expel the alkoxy group.");
+
+  const organolithium = applyReactionRules(ester, ["meli"]);
+  expectClass(organolithium, "alkoxide", "ester + methyl lithium");
+  expectChargeNearCounterion(organolithium, "O", "Li", "ester organolithium tertiary alkoxide");
+  if (atomCount(organolithium, "C") !== 4 || atomCount(organolithium, "O") !== 1) fail("Organolithium ester double addition should add two methyl groups and expel the alkoxy group.");
+
+  const acid = custom("test-acetic-acid-organometallic", "ethanoic acid", graphFromSpec({ n: 2, group: "carboxylic acid", loc: 1 }));
+  expectClass(applyReactionRules(acid, ["meli"]), "ketone", "carboxylic acid + methyl lithium acylation");
+  const grignardQuench = applyReactionRules(acid, ["memgbr"]);
+  expectClass(grignardQuench, "carboxylate", "carboxylic acid + Grignard acid-base");
+  expectChargeNearCounterion(grignardQuench, "O", "Mg", "carboxylic acid Grignard quench");
+
+  const amide = acetamide();
+  expectClass(applyReactionRules(amide, ["lialh4"]), "amine", "amide + LiAlH4");
+  expectNoReaction(applyReactionRules(amide, ["meli"]), "amide + methyl lithium");
+  expectNoReaction(applyReactionRules(amide, ["memgbr"]), "amide + Grignard");
+});
+
+audit("organometallic reagents open epoxides to alkoxides", function () {
+  const butene = custom("test-butene-grignard-epoxide", "but-1-ene", graphFromSpec({ n: 4, group: "alkene", loc: 1 }));
+  const epoxide = applyReactionRules(butene, ["mcpba"]);
+  const opened = applyReactionRules(productParts(epoxide)[0], ["memgbr"]);
+  expectClass(opened, "alkoxide", "epoxide + methylmagnesium bromide");
+  expectChargeNearCounterion(opened, "O", "Mg", "Grignard epoxide opening alkoxide");
+  if (atomCount(opened, "C") !== 5) fail("Grignard epoxide opening should add one methyl carbon.");
+});
+
+audit("organocuprates couple with acid chlorides primary alkyl halides epoxides and enones", function () {
+  const acidChloride = applyReactionRules(custom("test-cuprate-acid-chloride-source", "ethanoic acid", graphFromSpec({ n: 2, group: "carboxylic acid", loc: 1 })), ["socl2"]);
+  const ketone = applyReactionRules(acidChloride, ["me2culi"]);
+  expectClass(ketone, "ketone", "acid chloride + lithium dimethylcuprate");
+  if (atomCount(ketone, "Cl") !== 0 || atomCount(ketone, "C") !== 3) fail("Organocuprate acyl substitution should replace chloride with one methyl group.");
+
+  const bromopropane = custom("test-cuprate-bromopropane", "1-bromopropane", graphFromSpec({ n: 3, group: "haloalkane", loc: 1, halogen: "Br" }));
+  const coupled = applyReactionRules(bromopropane, ["me2culi"]);
+  expectProduct(coupled, "primary alkyl bromide + lithium dimethylcuprate");
+  if (atomCount(coupled, "Br") !== 0 || atomCount(coupled, "C") !== 4) fail("Organocuprate coupling should replace primary bromide with methyl.");
+
+  const epoxide = productParts(applyReactionRules(custom("test-cuprate-butene-epoxide", "but-1-ene", graphFromSpec({ n: 4, group: "alkene", loc: 1 })), ["mcpba"]))[0];
+  const opened = applyReactionRules(epoxide, ["me2culi"]);
+  expectClass(opened, "alkoxide", "epoxide + lithium dimethylcuprate");
+  expectChargeNearCounterion(opened, "O", "Li", "organocuprate epoxide opening alkoxide");
+
+  const enone = custom("test-cuprate-enone", "pent-3-en-2-one", {
+    atoms: [
+      { id: "c1", element: "C", x: 0, y: 42 },
+      { id: "c2", element: "C", x: 62, y: 0 },
+      { id: "o1", element: "O", x: 62, y: -58 },
+      { id: "c3", element: "C", x: 124, y: 42 },
+      { id: "c4", element: "C", x: 186, y: 0 },
+      { id: "c5", element: "C", x: 248, y: 42 }
+    ],
+    bonds: [
+      { id: "b1", from: "c1", to: "c2", order: "single" },
+      { id: "b2", from: "c2", to: "o1", order: "double" },
+      { id: "b3", from: "c2", to: "c3", order: "single" },
+      { id: "b4", from: "c3", to: "c4", order: "double" },
+      { id: "b5", from: "c4", to: "c5", order: "single" }
+    ]
+  });
+  const conjugate = applyReactionRules(enone, ["me2culi"]);
+  expectClass(conjugate, "ketone", "enone + lithium dimethylcuprate");
+  expectNoBondOrder(conjugate, "double", "organocuprate conjugate addition product");
+  if (atomCount(conjugate, "C") !== 6) fail("Organocuprate conjugate addition should add one methyl carbon to the beta carbon.");
+});
+
+function benzoylChloride() {
+  return custom("test-benzoyl-chloride", "benzoyl chloride", {
+    atoms: [
+      { id: "ph1", element: "C", x: 0, y: -58 },
+      { id: "ph2", element: "C", x: 50, y: -29 },
+      { id: "ph3", element: "C", x: 50, y: 29 },
+      { id: "ph4", element: "C", x: 0, y: 58 },
+      { id: "ph5", element: "C", x: -50, y: 29 },
+      { id: "ph6", element: "C", x: -50, y: -29 },
+      { id: "ac1", element: "C", x: 108, y: 0 },
+      { id: "o1", element: "O", x: 108, y: -58 },
+      { id: "cl1", element: "Cl", x: 166, y: 34 }
+    ],
+    bonds: [
+      { id: "p1", from: "ph1", to: "ph2", order: "single" },
+      { id: "p2", from: "ph2", to: "ph3", order: "double" },
+      { id: "p3", from: "ph3", to: "ph4", order: "single" },
+      { id: "p4", from: "ph4", to: "ph5", order: "double" },
+      { id: "p5", from: "ph5", to: "ph6", order: "single" },
+      { id: "p6", from: "ph6", to: "ph1", order: "double" },
+      { id: "b1", from: "ph3", to: "ac1", order: "single" },
+      { id: "b2", from: "ac1", to: "o1", order: "double" },
+      { id: "b3", from: "ac1", to: "cl1", order: "single" }
+    ]
+  });
+}
+
+audit("acid chlorides acylate alcohols and amines with required base/equivalents", function () {
+  const chloride = benzoylChloride();
+  expectNoReaction(applyReactionRules(chloride, ["meoh"]), "benzoyl chloride + one equivalent methanol without base");
+  expectClass(applyReactionRules(chloride, ["meoh", "pyridine"]), "ester", "benzoyl chloride + methanol/pyridine");
+  expectNoReaction(applyReactionRules(chloride, ["meNH2"]), "benzoyl chloride + one equivalent methylamine");
+  expectClass(applyReactionRules(chloride, ["meNH2", "meNH2"]), "amide", "benzoyl chloride + two equivalents methylamine");
+  state.assumeExcess = true;
+  expectClass(applyReactionRules(chloride, ["meNH2"]), "amide", "benzoyl chloride + excess methylamine");
+  state.assumeExcess = false;
+});
+
+audit("acid chloride hydrolysis and Fischer esterification side products", function () {
+  const chloride = benzoylChloride();
+  expectClass(applyReactionRules(chloride, ["h2o"]), "carboxylic acid", "benzoyl chloride + water");
+  const hexanoicAcid = custom("test-hexanoic-acid-esterification", "hexanoic acid", graphFromSpec({ n: 6, group: "carboxylic acid", loc: 1 }));
+  expectNoReaction(applyReactionRules(hexanoicAcid, ["etoh"]), "carboxylic acid + ethanol without acid");
+  const ester = applyReactionRules(hexanoicAcid, ["etoh", "tsoh"]);
+  expectClass(ester, "ester", "carboxylic acid + ethanol/TsOH");
+  expectSideProductFormula(ester, "H2O", "Fischer esterification");
+  const benzylAlcohol = custom("test-benzyl-alcohol", "benzyl alcohol", {
+    atoms: [
+      { id: "ph1", element: "C", x: 0, y: -58 },
+      { id: "ph2", element: "C", x: 50, y: -29 },
+      { id: "ph3", element: "C", x: 50, y: 29 },
+      { id: "ph4", element: "C", x: 0, y: 58 },
+      { id: "ph5", element: "C", x: -50, y: 29 },
+      { id: "ph6", element: "C", x: -50, y: -29 },
+      { id: "c1", element: "C", x: 108, y: 0 },
+      { id: "o1", element: "O", x: 160, y: -30 }
+    ],
+    bonds: [
+      { id: "p1", from: "ph1", to: "ph2", order: "single" },
+      { id: "p2", from: "ph2", to: "ph3", order: "double" },
+      { id: "p3", from: "ph3", to: "ph4", order: "single" },
+      { id: "p4", from: "ph4", to: "ph5", order: "double" },
+      { id: "p5", from: "ph5", to: "ph6", order: "single" },
+      { id: "p6", from: "ph6", to: "ph1", order: "double" },
+      { id: "b1", from: "ph3", to: "c1", order: "single" },
+      { id: "b2", from: "c1", to: "o1", order: "single" }
+    ]
+  });
+  const benzylEster = applyReactionRules(hexanoicAcid, [benzylAlcohol.id, "tsoh"], [benzylAlcohol]);
+  expectClass(benzylEster, "ester", "carboxylic acid + custom benzyl alcohol/TsOH");
+  expectSideProductFormula(benzylEster, "H2O", "custom alcohol Fischer esterification");
+});
+
+audit("carboxylate alkylation gives ester geometry, not ether behavior", function () {
+  const acid = custom("test-cyclohexanecarboxylic-acid", "cyclohexanecarboxylic acid", {
+    atoms: [
+      { id: "c1", element: "C", x: 52, y: 10 },
+      { id: "c2", element: "C", x: 84, y: 28 },
+      { id: "c3", element: "C", x: 84, y: 64 },
+      { id: "c4", element: "C", x: 52, y: 82 },
+      { id: "c5", element: "C", x: 20, y: 64 },
+      { id: "c6", element: "C", x: 20, y: 28 },
+      { id: "ac1", element: "C", x: 126, y: 0 },
+      { id: "o1", element: "O", x: 126, y: -58 },
+      { id: "o2", element: "O", x: 176, y: 30 }
+    ],
+    bonds: [
+      { id: "r1", from: "c1", to: "c2", order: "single" },
+      { id: "r2", from: "c2", to: "c3", order: "single" },
+      { id: "r3", from: "c3", to: "c4", order: "single" },
+      { id: "r4", from: "c4", to: "c5", order: "single" },
+      { id: "r5", from: "c5", to: "c6", order: "single" },
+      { id: "r6", from: "c6", to: "c1", order: "single" },
+      { id: "a1", from: "c2", to: "ac1", order: "single" },
+      { id: "a2", from: "ac1", to: "o1", order: "double" },
+      { id: "a3", from: "ac1", to: "o2", order: "single" }
+    ]
+  });
+  const carboxylate = applyReactionRules(acid, ["naoh"]);
+  const benzylBromide = custom("test-benzyl-bromide", "benzyl bromide", {
+    atoms: [
+      { id: "ph1", element: "C", x: 0, y: -58 },
+      { id: "ph2", element: "C", x: 50, y: -29 },
+      { id: "ph3", element: "C", x: 50, y: 29 },
+      { id: "ph4", element: "C", x: 0, y: 58 },
+      { id: "ph5", element: "C", x: -50, y: 29 },
+      { id: "ph6", element: "C", x: -50, y: -29 },
+      { id: "c1", element: "C", x: 108, y: 0 },
+      { id: "br1", element: "Br", x: 160, y: -30 }
+    ],
+    bonds: [
+      { id: "p1", from: "ph1", to: "ph2", order: "single" },
+      { id: "p2", from: "ph2", to: "ph3", order: "double" },
+      { id: "p3", from: "ph3", to: "ph4", order: "single" },
+      { id: "p4", from: "ph4", to: "ph5", order: "double" },
+      { id: "p5", from: "ph5", to: "ph6", order: "single" },
+      { id: "p6", from: "ph6", to: "ph1", order: "double" },
+      { id: "b1", from: "ph3", to: "c1", order: "single" },
+      { id: "b2", from: "c1", to: "br1", order: "single" }
+    ]
+  });
+  expectClass(applyReactionRules(carboxylate, [benzylBromide.id], [benzylBromide]), "ester", "carboxylate + benzyl bromide");
+});
+
+audit("acid anhydrides acylate oxygen and nitrogen nucleophiles", function () {
+  const anhydride = reagents.find((item) => item.id === "acetic-anhydride");
+  expectClass(anhydride, "acid anhydride", "acetic anhydride tag");
+  expectClass(applyReactionRules(anhydride, ["h2o"]), "carboxylic acid", "acid anhydride + water");
+  const ester = applyReactionRules(anhydride, ["etoh"]);
+  expectClass(ester, "ester", "acid anhydride + ethanol");
+  expectAnyGroup(ester.sideProducts?.[0], ["carboxylic acid"], "acid anhydride alcohol side product");
+  expectNoteIncludes(ester, ["reactive enough", "pyridine", "Fischer"], "acid anhydride alcohol condition note");
+  expectClass(applyReactionRules(anhydride, ["meNH2"]), "amide", "acid anhydride + methylamine");
+  const alcohol = custom("test-anhydride-arrow-alcohol", "ethanol", graphFromSpec({ n: 2, group: "alcohol", loc: 1 }));
+  expectClass(applyReactionRules(alcohol, ["acetic-anhydride"]), "ester", "alcohol starting + acetic anhydride arrow reagent");
+});
+
+audit("acid-catalyzed alcohol addition to carbonyls gives acetals through visible hemi intermediates", function () {
+  const formaldehyde = custom("test-formaldehyde-explicit-h", "formaldehyde", graphFromSpec({ n: 1, group: "aldehyde", loc: 1 }));
+  if (formaldehyde.graph.atoms.filter((atom) => atom.element === "H").length !== 2) fail("Formaldehyde should draw both aldehyde hydrogens explicitly.");
+  const ethanal = custom("test-ethanal-hemiacetal", "ethanal", graphFromSpec({ n: 2, group: "aldehyde", loc: 1 }));
+  const methanolAcetal = applyReactionRules(ethanal, ["meoh", "h2so4"]);
+  expectClass(methanolAcetal, "acetal", "aldehyde + methanol/acid");
+  if (!methanolAcetal.intermediates?.some((item) => item.functionalClass === "hemiacetal")) fail("Acetal formation should display the hemiacetal intermediate.");
+  const acetone = custom("test-acetone-ketal", "acetone", graphFromSpec({ n: 3, group: "ketone", loc: 2 }));
+  const ethanolKetal = applyReactionRules(acetone, ["etoh", "tsoh"]);
+  expectClass(ethanolKetal, "ketal", "ketone + ethanol/acid");
+  if (!ethanolKetal.intermediates?.some((item) => item.functionalClass === "hemiketal")) fail("Ketal formation should display the hemiketal intermediate.");
+  const pentanone = custom("test-pentanone-hemiacetal-plain", "pentan-2-one", graphFromSpec({ n: 5, group: "ketone", loc: 2 }));
+  const pentanoneKetal = applyReactionRules(pentanone, ["meoh", "tsoh"]);
+  expectProductCount(pentanoneKetal, 1, "unsymmetrical ketone ketal class convention");
+  if (stereoBondCount(pentanoneKetal.intermediates?.[0]) !== 0) fail("Displayed hemiacetals and hemiketals should be drawn with plain bonds for class-style convention.");
+  const ethyleneGlycol = custom("test-ethylene-glycol", "ethane-1,2-diol", {
+    atoms: [
+      { id: "o1", element: "O", x: -58, y: -34 },
+      { id: "c1", element: "C", x: 0, y: 0 },
+      { id: "c2", element: "C", x: 58, y: -34 },
+      { id: "o2", element: "O", x: 116, y: 0 }
+    ],
+    bonds: [
+      { id: "b1", from: "o1", to: "c1", order: "single" },
+      { id: "b2", from: "c1", to: "c2", order: "single" },
+      { id: "b3", from: "c2", to: "o2", order: "single" }
+    ]
+  });
+  const glycolAcetal = applyReactionRules(ethanal, [ethyleneGlycol.id, "h2so4"], [ethyleneGlycol]);
+  expectClass(glycolAcetal, "acetal", "aldehyde + ethylene glycol/acid");
+  const glycolHemiacetal = glycolAcetal.intermediates?.[0];
+  expectClass(glycolHemiacetal, "hemiacetal", "ethylene glycol hemiacetal intermediate");
+  if (!productParts(glycolHemiacetal).every((part) => part.graph.atoms.filter((atom) => atom.element === "O").length === 3)) {
+    fail("Ethylene glycol hemiacetal should retain the terminal OH, for three oxygens total.");
+  }
+  expectSideProductFormula(glycolAcetal, "H2O", "hemiacetal to acetal");
+  if (glycolAcetal.graph.atoms.filter((atom) => atom.element === "O").length !== 2) fail("Acetalization should have two acetal oxygens after losing water.");
+  expectRegularFiveMemberAcetalRing(glycolAcetal, "ethylene glycol acetal ring geometry");
+  if (mainProductOnly(glycolAcetal).sideProducts || mainProductOnly(glycolAcetal).intermediates) fail("Selecting a condensation product should not carry water or intermediates along as part of the main product.");
+  const glycolHydrolysis = applyReactionRules(glycolAcetal, ["h2o", "h2so4"]);
+  expectClass(glycolHydrolysis, "aldehyde", "acetal aqueous acid hydrolysis");
+  expectClass(glycolHydrolysis.intermediates?.[0], "hemiacetal", "acetal hydrolysis displayed hemiacetal intermediate");
+  if (glycolHydrolysis.intermediates[0].graph.atoms.filter((atom) => atom.element === "O").length !== 3) fail("Displayed hydrolysis hemiacetal should keep the glycol terminal OH and add the center OH.");
+  expectNoteIncludes(glycolHydrolysis, ["hemiacetal", "intermediate"], "acetal hydrolysis learning note");
+});
+
+audit("primary amines require acid catalysis for imine chemistry in this app", function () {
+  const propanal = custom("test-propanal-imine", "propanal", graphFromSpec({ n: 3, group: "aldehyde", loc: 1 }));
+  expectNoReaction(applyReactionRules(propanal, ["nh3"]), "aldehyde + ammonia without acid");
+  expectNoReaction(applyReactionRules(propanal, ["meNH2"]), "aldehyde + methylamine without acid");
+  expectClass(applyReactionRules(propanal, ["meNH2", "h2so4"]), "imine", "aldehyde + methylamine/acid");
+  const ammoniaImine = applyReactionRules(propanal, ["nh3", "h2so4"]);
+  expectClass(ammoniaImine, "imine", "aldehyde + ammonia/acid");
+  if (ammoniaImine.graph.atoms.some((atom) => atom.element === "H")) fail("Imine product should not leave a separate aldehyde H overlapping the imine nitrogen.");
+});
+
+audit("aqueous acid hydrolyzes acetals ketals and imines back to carbonyls", function () {
+  const ethanal = custom("test-ethanal-acetal", "ethanal", graphFromSpec({ n: 2, group: "aldehyde", loc: 1 }));
+  const acetal = applyReactionRules(ethanal, ["meoh", "meoh", "h2so4"]);
+  expectClass(acetal, "acetal", "aldehyde + excess methanol/acid");
+  const hydrolysis = applyReactionRules(acetal, ["h2o", "h2so4"]);
+  expectClass(hydrolysis, "aldehyde", "acetal hydrolysis");
+  expectClass(hydrolysis.intermediates?.[0], "hemiacetal", "acetal hydrolysis displayed hemiacetal intermediate");
+  const propanal = custom("test-imine-hydrolysis-start", "propanal", graphFromSpec({ n: 3, group: "aldehyde", loc: 1 }));
+  const imine = applyReactionRules(propanal, ["nh3", "tsoh"]);
+  expectClass(imine, "imine", "aldehyde + ammonia/acid");
+  expectClass(applyReactionRules(imine, ["h2o", "h2so4"]), "aldehyde", "imine hydrolysis");
+});
+
+audit("thiols form hemithioacetals and thioacetals under acid", function () {
+  const ethanal = custom("test-ethanal-thio", "ethanal", graphFromSpec({ n: 2, group: "aldehyde", loc: 1 }));
+  const methanethiol = custom("test-methanethiol", "methanethiol", {
+    atoms: [
+      { id: "c1", element: "C", x: 0, y: 0 },
+      { id: "s1", element: "S", x: 58, y: -34 }
+    ],
+    bonds: [
+      { id: "b1", from: "c1", to: "s1", order: "single" }
+    ]
+  });
+  const thioacetal = applyReactionRules(ethanal, [methanethiol.id, "h2so4"], [methanethiol]);
+  expectClass(thioacetal, "thioacetal", "aldehyde + custom methanethiol/acid");
+  if (!thioacetal.intermediates?.some((item) => item.functionalClass === "hemithioacetal")) fail("Thioacetal formation should display the hemithioacetal intermediate.");
+  if (!thioacetal.sideProducts?.some((item) => item.formula === "H2O")) fail("Thioacetal condensation should show water as a side product.");
+  const thioHydrolysis = applyReactionRules(thioacetal, ["h2o", "h2so4"]);
+  expectClass(thioHydrolysis, "aldehyde", "thioacetal hydrolysis");
+  expectClass(thioHydrolysis.intermediates?.[0], "hemithioacetal", "thioacetal hydrolysis displayed hemithioacetal intermediate");
+});
+
+audit("ketals and thioketals place paired hetero groups on the same open side", function () {
+  const cyclohexanone = custom("test-cyclohexanone-ketal", "cyclohexanone", {
+    atoms: [
+      { id: "c1", element: "C", x: 0, y: -58 },
+      { id: "c2", element: "C", x: 50, y: -29 },
+      { id: "c3", element: "C", x: 50, y: 29 },
+      { id: "c4", element: "C", x: 0, y: 58 },
+      { id: "c5", element: "C", x: -50, y: 29 },
+      { id: "c6", element: "C", x: -50, y: -29 },
+      { id: "o1", element: "O", x: 0, y: -116 }
+    ],
+    bonds: [
+      { id: "b1", from: "c1", to: "c2", order: "single" },
+      { id: "b2", from: "c2", to: "c3", order: "single" },
+      { id: "b3", from: "c3", to: "c4", order: "single" },
+      { id: "b4", from: "c4", to: "c5", order: "single" },
+      { id: "b5", from: "c5", to: "c6", order: "single" },
+      { id: "b6", from: "c6", to: "c1", order: "single" },
+      { id: "b7", from: "c1", to: "o1", order: "double" }
+    ]
+  });
+  const ketal = applyReactionRules(cyclohexanone, ["etoh", "etoh", "h2so4"]);
+  expectClass(ketal, "ketal", "cyclohexanone + excess ethanol/acid");
+  if (!ketal.sideProducts?.some((item) => item.formula === "H2O")) fail("Ketal condensation should show water as a side product.");
+  const layout = layoutGraphForRendering(ketal.graph);
+  const carbon = atomById(layout, "c1");
+  const heteros = bondsForAtom(layout, carbon.id)
+    .map((bond) => otherAtom(layout, bond, carbon.id))
+    .filter((atom) => atom?.element === "O");
+  if (heteros.length < 2) fail("Ketal should have two oxygens on the former carbonyl carbon.");
+  const sideSigns = heteros.map((atom) => Math.sign(atom.y - carbon.y));
+  if (sideSigns[0] !== sideSigns[1]) fail("Ketal oxygens should be paired on the same side of the carbonyl carbon.");
+  if (Math.abs(heteros[0].x + heteros[1].x - 2 * carbon.x) > 28) fail("Ketal oxygens should be roughly symmetric around the former carbonyl axis.");
+  let closestNonbonded = 999;
+  layout.atoms.forEach((atom, index) => {
+    layout.atoms.slice(index + 1).forEach((other) => {
+      if (layout.bonds.some((bond) => sameBond(bond, atom.id, other.id))) return;
+      closestNonbonded = Math.min(closestNonbonded, Math.hypot(atom.x - other.x, atom.y - other.y));
+    });
+  });
+  if (closestNonbonded < 34) fail("Ketal ethyl groups should not overlap each other or the ring.");
+  const oneStepKetal = applyReactionRules(cyclohexanone, ["etoh", "h2so4"]);
+  expectClass(oneStepKetal, "ketal", "cyclohexanone + ethanol/acid");
+  const hemiLayout = layoutGraphForRendering(oneStepKetal.intermediates?.[0].graph);
+  const hemiCarbon = atomById(hemiLayout, "c1");
+  const hemiHeteros = bondsForAtom(hemiLayout, hemiCarbon.id)
+    .map((bond) => otherAtom(hemiLayout, bond, hemiCarbon.id))
+    .filter((atom) => atom?.element === "O");
+  if (hemiHeteros.length < 2) fail("Hemiketal should have OH and OR on the former carbonyl carbon.");
+  if (hemiHeteros.some((atom) => atom.y >= hemiCarbon.y)) fail("Hemiketal OH/OR should be on the open side of the ring, not pointing through it.");
+});
+
+audit("cyclic ketals keep the acetal ring separated from parent carbon branches", function () {
+  const pentan2one = custom("test-pentan-2-one-cyclic-ketal", "pentan-2-one", graphFromSpec({ n: 5, group: "ketone", loc: 2 }));
+  const ethyleneGlycol = custom("test-eg-cyclic-ketal-overlap", "ethane-1,2-diol", {
+    atoms: [
+      { id: "o1", element: "O", x: -58, y: -34 },
+      { id: "c1", element: "C", x: 0, y: 0 },
+      { id: "c2", element: "C", x: 58, y: -34 },
+      { id: "o2", element: "O", x: 116, y: 0 }
+    ],
+    bonds: [
+      { id: "b1", from: "o1", to: "c1", order: "single" },
+      { id: "b2", from: "c1", to: "c2", order: "single" },
+      { id: "b3", from: "c2", to: "o2", order: "single" }
+    ]
+  });
+  const ketal = applyReactionRules(pentan2one, [ethyleneGlycol.id, "tsoh"], [ethyleneGlycol]);
+  expectClass(ketal, "ketal", "pentan-2-one + ethylene glycol/TsOH");
+  expectClass(ketal.intermediates?.[0], "hemiketal", "pentan-2-one ethylene glycol hemi intermediate");
+  const hemiLayout = layoutGraphForRendering(ketal.intermediates[0].graph);
+  let closestHemiNonbonded = 999;
+  hemiLayout.atoms.forEach((atom, index) => {
+    hemiLayout.atoms.slice(index + 1).forEach((other) => {
+      if (hemiLayout.bonds.some((bond) => sameBond(bond, atom.id, other.id))) return;
+      closestHemiNonbonded = Math.min(closestHemiNonbonded, Math.hypot(atom.x - other.x, atom.y - other.y));
+    });
+  });
+  if (closestHemiNonbonded < 34) fail(`Cyclic ketal hemi intermediate has overlapping nonbonded atoms (${closestHemiNonbonded.toFixed(1)} px apart).`);
+  hemiLayout.atoms.filter((atom) => atom.element === "C").forEach((carbon) => {
+    const neighbors = bondsForAtom(hemiLayout, carbon.id)
+      .map((bond) => otherAtom(hemiLayout, bond, carbon.id))
+      .filter(Boolean);
+    const heteroNeighbor = neighbors.find((atom) => ["O", "S"].includes(atom.element));
+    const carbonNeighbors = neighbors.filter((atom) => atom.element === "C");
+    if (!heteroNeighbor || carbonNeighbors.length !== 1) return;
+    const carbonNeighbor = carbonNeighbors[0];
+    const angle = angleDistance(
+      Math.atan2(heteroNeighbor.y - carbon.y, heteroNeighbor.x - carbon.x),
+      Math.atan2(carbonNeighbor.y - carbon.y, carbonNeighbor.x - carbon.x)
+    );
+    if (angle > 2.55) fail("Hemi intermediate should draw heteroatom-attached carbon chains as zigzags, not long straight lines.");
+  });
+  hemiLayout.bonds.forEach((bond) => {
+    const a = atomById(hemiLayout, bond.from);
+    const b = atomById(hemiLayout, bond.to);
+    if (!a || !b || ["Na", "Li", "K", "Mg", "Cu"].includes(a.element) || ["Na", "Li", "K", "Mg", "Cu"].includes(b.element)) return;
+    const length = Math.hypot(a.x - b.x, a.y - b.y);
+    if (length > 72) fail(`Hemi intermediate has a stretched bond (${length.toFixed(1)} px).`);
+  });
+  expectRegularFiveMemberAcetalRing(ketal, "pentan-2-one cyclic ketal ring geometry");
+  const layout = layoutGraphForRendering(ketal.graph);
+  let closestNonbonded = 999;
+  layout.atoms.forEach((atom, index) => {
+    layout.atoms.slice(index + 1).forEach((other) => {
+      if (layout.bonds.some((bond) => sameBond(bond, atom.id, other.id))) return;
+      closestNonbonded = Math.min(closestNonbonded, Math.hypot(atom.x - other.x, atom.y - other.y));
+    });
+  });
+  if (closestNonbonded < 34) fail(`Cyclic ketal drawing has overlapping nonbonded atoms (${closestNonbonded.toFixed(1)} px apart).`);
+
+  const propaneDiol = custom("test-propane-1-3-diol", "propane-1,3-diol", {
+    atoms: [
+      { id: "o1", element: "O", x: -58, y: -34 },
+      { id: "c1", element: "C", x: 0, y: 0 },
+      { id: "c2", element: "C", x: 58, y: -34 },
+      { id: "c3", element: "C", x: 116, y: 0 },
+      { id: "o2", element: "O", x: 174, y: -34 }
+    ],
+    bonds: [
+      { id: "b1", from: "o1", to: "c1", order: "single" },
+      { id: "b2", from: "c1", to: "c2", order: "single" },
+      { id: "b3", from: "c2", to: "c3", order: "single" },
+      { id: "b4", from: "c3", to: "o2", order: "single" }
+    ]
+  });
+  const sixMemberKetal = applyReactionRules(pentan2one, [propaneDiol.id, "tsoh"], [propaneDiol]);
+  expectClass(sixMemberKetal, "ketal", "pentan-2-one + propane-1,3-diol/TsOH");
+  expectRegularAcetalRing(sixMemberKetal, 6, "pentan-2-one six-member cyclic ketal geometry");
+
+  const butaneDiol = custom("test-butane-1-4-diol", "butane-1,4-diol", {
+    atoms: [
+      { id: "o1", element: "O", x: -58, y: -34 },
+      { id: "c1", element: "C", x: 0, y: 0 },
+      { id: "c2", element: "C", x: 58, y: -34 },
+      { id: "c3", element: "C", x: 116, y: 0 },
+      { id: "c4", element: "C", x: 174, y: -34 },
+      { id: "o2", element: "O", x: 232, y: 0 }
+    ],
+    bonds: [
+      { id: "b1", from: "o1", to: "c1", order: "single" },
+      { id: "b2", from: "c1", to: "c2", order: "single" },
+      { id: "b3", from: "c2", to: "c3", order: "single" },
+      { id: "b4", from: "c3", to: "c4", order: "single" },
+      { id: "b5", from: "c4", to: "o2", order: "single" }
+    ]
+  });
+  const sevenMemberKetal = applyReactionRules(pentan2one, [butaneDiol.id, "tsoh"], [butaneDiol]);
+  expectClass(sevenMemberKetal, "ketal", "pentan-2-one + butane-1,4-diol/TsOH");
+  expectRegularAcetalRing(sevenMemberKetal, 7, "pentan-2-one seven-member cyclic ketal geometry");
+});
+
+audit("aldehyde acetals keep the parent chain zigzagged with adjacent OR groups", function () {
+  const propanal = custom("test-propanal-acetal", "propanal", graphFromSpec({ n: 3, group: "aldehyde", loc: 1 }));
+  const acetal = applyReactionRules(propanal, ["etoh", "etoh", "h2so4"]);
+  expectClass(acetal, "acetal", "propanal + excess ethanol/acid");
+  if (acetal.graph.atoms.some((atom) => atom.element === "H")) fail("Aldehyde acetal should keep the aldehydic H implicit in the product drawing.");
+  const layout = layoutGraphForRendering(acetal.graph);
+  const acetalCarbon = atomById(layout, "a1");
+  const chainCarbon = atomById(layout, "a2");
+  const nextChainCarbon = atomById(layout, "a3");
+  const chainAngle = angleDistance(
+    Math.atan2(acetalCarbon.y - chainCarbon.y, acetalCarbon.x - chainCarbon.x),
+    Math.atan2(nextChainCarbon.y - chainCarbon.y, nextChainCarbon.x - chainCarbon.x)
+  );
+  if (chainAngle > 2.8) fail("Aldehyde acetal parent carbon chain should stay zigzagged, not linear.");
+  const heteros = bondsForAtom(layout, acetalCarbon.id)
+    .map((bond) => otherAtom(layout, bond, acetalCarbon.id))
+    .filter((atom) => atom?.element === "O");
+  if (heteros.length !== 2) fail("Aldehyde acetal should have two alkoxy groups on the former carbonyl carbon.");
+  const heteroAngle = angleDistance(
+    Math.atan2(heteros[0].y - acetalCarbon.y, heteros[0].x - acetalCarbon.x),
+    Math.atan2(heteros[1].y - acetalCarbon.y, heteros[1].x - acetalCarbon.x)
+  );
+  if (heteroAngle > 1.25) fail("Aldehyde acetal alkoxy groups should be drawn next to each other, not across the tetrahedron.");
+});
+
+audit("alkoxides add to carbonyls and acid workup gives hemiacetals", function () {
+  const propanol = custom("test-propoxide-carbonyl-start", "propan-1-ol", graphFromSpec({ n: 3, group: "alcohol", loc: 1 }));
+  const propoxide = applyReactionRules(propanol, ["nah"]);
+  const ethanal = custom("test-propoxide-ethanal", "ethanal", graphFromSpec({ n: 2, group: "aldehyde", loc: 1 }));
+  if (!reagents.some((item) => item.id === ethanal.id)) reagents.push(ethanal);
+  const intermediate = applyReactionRules(propoxide, [ethanal.id], [ethanal]);
+  expectProduct(intermediate, "propoxide + ethanal");
+  if (!intermediate.graph.atoms.some((atom) => atom.element === "O" && atom.charge < 0)) fail("Alkoxide carbonyl addition should first make a tetrahedral alkoxide intermediate.");
+  const workedUp = applyReactionRules(propoxide, [ethanal.id, "h3o"], [ethanal]);
+  expectClass(workedUp, "hemiacetal", "propoxide + ethanal then H3O+");
+  if (workedUp.graph.atoms.some((atom) => atom.charge < 0 || ["Na", "Li", "K", "Mg", "Cu"].includes(atom.element))) fail("Hemiacetal workup should remove anion and counterion.");
+  state.stepwiseMode = true;
+  state.stepwiseReagents = { top: [ethanal.id], bottom: ["h3o"] };
+  const preview = stepwiseReactionPreview(propoxide, state);
+  expectClass(preview.product, "hemiacetal", "stepwise propoxide + ethanal then H3O+");
+  state.stepwiseMode = false;
+  state.stepwiseReagents = { top: [], bottom: [] };
+});
+
+audit("alkyl halide substitution works from sidebar nucleophile and blocks vinylic halides", function () {
+  const bromopropane = custom("test-bromopropane", "1-bromopropane", graphFromSpec({ n: 3, group: "haloalkane", loc: 1, halogen: "Br" }));
+  expectClass(applyReactionRules(bromopropane, ["naoet"]), "ether", "1-bromopropane + sodium ethoxide");
+  const chloropropane = custom("test-neutral-methanol-chloride", "1-chloropropane", graphFromSpec({ n: 3, group: "haloalkane", loc: 1, halogen: "Cl" }));
+  expectNoReaction(applyReactionRules(chloropropane, ["meoh"]), "alkyl chloride + neutral methanol");
+  expectNoReaction(applyReactionRules(chloropropane, ["meoh", "h2so4"]), "alkyl chloride + methanol/acid");
+  const vinylBromide = custom("test-vinyl-bromide", "2-bromopropene", graphFromSpec({ n: 3, group: "alkene", loc: 1 }));
+  addAttachedAtomAtBestAngle(vinylBromide.graph, "a2", "Br", "single");
+  expectNoReaction(applyReactionRules(vinylBromide, ["naoet"]), "vinylic bromide + sodium ethoxide");
+});
+
+audit("alkoxide Williamson ether synthesis preserves nucleophile and electrophile pieces", function () {
+  const isopropanol = custom("test-williamson-alcohol", "propan-2-ol", graphFromSpec({ n: 3, group: "alcohol", loc: 2 }));
+  const alkoxide = applyReactionRules(isopropanol, ["nah"]);
+  const bromopropane = custom("test-williamson-bromide", "1-bromopropane", graphFromSpec({ n: 3, group: "haloalkane", loc: 1, halogen: "Br" }));
+  const product = applyReactionRules(alkoxide, [bromopropane.id], [bromopropane]);
+  expectClass(product, "ether", "alkoxide + primary bromide");
+  if (atomCount(product, "Br") !== 0) fail("Williamson product should expel bromide.");
+});
+
+audit("neutral alcohol needs base for mesylation but alkoxide reacts directly", function () {
+  const isopropanol = custom("test-mesyl-alcohol", "propan-2-ol", graphFromSpec({ n: 3, group: "alcohol", loc: 2 }));
+  expectNoReaction(applyReactionRules(isopropanol, ["mesylate"]), "neutral alcohol + mesyl chloride without base");
+  expectClass(applyReactionRules(isopropanol, ["mesylate", "pyridine"]), "sulfonate ester", "neutral alcohol + mesyl chloride/pyridine");
+  const alkoxide = applyReactionRules(isopropanol, ["nah"]);
+  expectClass(applyReactionRules(alkoxide, ["tosylate"]), "sulfonate ester", "alkoxide + tosyl chloride");
+  const propoxide = applyReactionRules(custom("test-propanol-mesylate-spacing", "propan-1-ol", graphFromSpec({ n: 3, group: "alcohol", loc: 1 })), ["nah"]);
+  expectSulfurSubstituentsSeparated(applyReactionRules(propoxide, ["mesylate"]), "alkoxide + mesyl chloride sulfur geometry");
+});
+
+audit("random starter aldehydes stay compact", function () {
+  for (let index = 0; index < 25; index += 1) {
+    generateInitialStartingMaterials()
+      .filter((item) => item.functionalGroups?.includes("aldehyde"))
+      .forEach((item) => {
+        const carbonCount = item.graph.atoms.filter((atom) => atom.element === "C").length;
+        if (carbonCount > 4) fail(`starter aldehyde should have at most 4 carbons, got ${carbonCount}.`);
+      });
+  }
+});
+
+audit("sulfonate esters function as leaving groups", function () {
+  const isopropanol = custom("test-sulfonate-sn2-alcohol", "propan-2-ol", graphFromSpec({ n: 3, group: "alcohol", loc: 2 }));
+  const mesylate = applyReactionRules(isopropanol, ["mesylate", "pyridine"]);
+  const product = applyReactionRules(mesylate, ["naoh"]);
+  expectAnyGroup(product, ["secondary alcohol", "alcohol"], "mesylate + hydroxide");
+  if ((product.functionalGroups || []).includes("sulfonate ester")) fail("Substitution product should have expelled the sulfonate leaving group.");
+  const propanoicAcid = custom("test-propanoic-acid-carboxylate", "propanoic acid", graphFromSpec({ n: 3, group: "carboxylic acid", loc: 1 }));
+  const propanoate = applyReactionRules(propanoicAcid, ["naoh"]);
+  const ester = applyReactionRules(mesylate, [propanoate.id], [propanoate]);
+  expectClass(ester, "ester", "sulfonate ester + carboxylate arrow reagent");
+  if (!ester.graph.bonds.some((bond) => bond.order === "double" && bothElements(ester.graph, bond, "C", "O"))) {
+    fail("Carboxylate substitution product should retain the carbonyl in the ester.");
+  }
+  expectNoteIncludes(ester, ["carbonyl remains"], "carboxylate SN2 product note");
+});
+
+audit("enolate forms with LDA and reacts with alkyl halides and carbonyls", function () {
+  const acetone = custom("test-acetone-enolate", "acetone", graphFromSpec({ n: 3, group: "ketone", loc: 2 }));
+  const enolate = applyReactionRules(acetone, ["lda"]);
+  expectClass(enolate, "enolate", "acetone + LDA");
+  expectProductCount(enolate, 1, "symmetric acetone enolate");
+  expectChargeNearCounterion(enolate, "O", "Li", "acetone enolate");
+  const hexan3one = custom("test-hexan-3-one-enolate-choice", "hexan-3-one", graphFromSpec({ n: 6, group: "ketone", loc: 3 }));
+  const regioEnolates = applyReactionRules(hexan3one, ["lda"]);
+  expectProductCount(regioEnolates, 2, "unsymmetrical ketone LDA alpha choices");
+  expectClass(regioEnolates, "enolate", "unsymmetrical ketone + LDA regioisomeric enolates");
+  const bromopropane = custom("test-enolate-bromide", "1-bromopropane", graphFromSpec({ n: 3, group: "haloalkane", loc: 1, halogen: "Br" }));
+  expectAnyGroup(applyReactionRules(enolate, [bromopropane.id], [bromopropane]), ["ketone"], "enolate alkylation");
+  const propanal = custom("test-enolate-aldehyde", "propanal", graphFromSpec({ n: 3, group: "aldehyde", loc: 1 }));
+  const aldol = applyReactionRules(enolate, [propanal.id], [propanal]);
+  expectClass(aldol, "beta-hydroxy carbonyl alkoxide", "enolate + aldehyde");
+  expectChargeNearCounterion(aldol, "O", "Li", "aldol alkoxide");
+});
+
+audit("strong acids protonate enolates before alkene-style addition", function () {
+  const acetone = custom("test-enolate-acid-priority", "acetone", graphFromSpec({ n: 3, group: "ketone", loc: 2 }));
+  const enolate = applyReactionRules(acetone, ["lda"]);
+  const hclProduct = applyReactionRules(enolate, ["hcl"]);
+  expectClass(hclProduct, "ketone", "enolate + HCl");
+  if ((hclProduct.functionalGroups || []).includes("alkyl chloride")) fail("HCl should protonate an enolate, not hydrochlorinate its C=C resonance form.");
+  if (hclProduct.graph.atoms.some((atom) => atom.charge < 0 || ["Li", "Na", "K", "Mg", "Cu"].includes(atom.element))) fail("Acid-protonated enolate should remove anion and counterion.");
+  expectClass(applyReactionRules(enolate, ["hbr"]), "ketone", "enolate + HBr");
+  const aqueousAcidProduct = applyReactionRules(enolate, ["h2o", "h2so4"]);
+  expectClass(aqueousAcidProduct, "ketone", "enolate + aqueous sulfuric acid");
+  if ((aqueousAcidProduct.functionalGroups || []).includes("alcohol")) fail("Aqueous acid should protonate an enolate back to the ketone, not hydrate the enolate C=C.");
+  const propene = custom("test-propene-hbr-still-adds", "propene", graphFromSpec({ n: 3, group: "alkene", loc: 1 }));
+  expectAnyGroup(applyReactionRules(propene, ["hbr"]), ["alkyl halide"], "plain alkene + HBr still hydrohalogenates");
+});
+
+audit("enolate alkylation restores ketone geometry and shows new alpha stereocenters", function () {
+  const enolate = custom("test-ethyl-acetoacetate-enolate", "ethyl acetoacetate lithium enolate", {
+    atoms: [
+      { id: "c1", element: "C", x: 0, y: 0 },
+      { id: "o1", element: "O", x: -58, y: -34 },
+      { id: "c2", element: "C", x: 58, y: 34 },
+      { id: "c3", element: "C", x: 116, y: 0 },
+      { id: "o2", element: "O", x: 116, y: -58, charge: -1 },
+      { id: "c4", element: "C", x: 174, y: 34 },
+      { id: "c5", element: "C", x: -116, y: 34 },
+      { id: "c6", element: "C", x: -174, y: 0 },
+      { id: "li1", element: "Li", x: 150, y: -92, charge: 1 }
+    ],
+    bonds: [
+      { id: "b1", from: "c1", to: "o1", order: "double" },
+      { id: "b2", from: "c1", to: "c2", order: "single" },
+      { id: "b3", from: "c2", to: "c3", order: "single" },
+      { id: "b4", from: "c3", to: "o2", order: "single" },
+      { id: "b5", from: "c3", to: "c4", order: "single" },
+      { id: "b6", from: "c1", to: "c5", order: "single" },
+      { id: "b7", from: "c5", to: "c6", order: "single" }
+    ]
+  });
+  const enolateBond = enolate.graph.bonds.find((bond) => sameBond(bond, "c2", "c3"));
+  enolateBond.order = "double";
+  if (!findEnolateCenter(enolate.graph)) fail("Test enolate should contain a recognizable enolate center.");
+  const chloropentane = custom("test-1-chloropentane", "1-chloropentane", graphFromSpec({ n: 5, group: "haloalkane", loc: 1, halogen: "Cl" }));
+  const product = applyReactionRules(enolate, [chloropentane.id], [chloropentane]);
+  expectProductCount(product, 2, "enolate + 1-chloropentane");
+  if (stereoBondCount(product) < 2) fail("Alpha alkylation should draw the new alpha stereocenter as wedge/dash products.");
+  productParts(product).forEach((part) => {
+    const carbonylBond = part.graph.bonds.find((bond) => bond.order === "double" && sameBond(bond, "c3", "o2"));
+    if (!carbonylBond) fail("Enolate alkylation product should restore the ketone carbonyl.");
+    const layout = layoutGraphForRendering(part.graph);
+    const carbon = atomById(layout, "c3");
+    const oxygen = atomById(layout, "o2");
+    const carbonNeighbors = bondsForAtom(layout, carbon.id).map((bond) => otherAtom(layout, bond, carbon.id)).filter((atom) => atom?.element === "C");
+    if (carbonNeighbors.length >= 2) {
+      const angles = carbonNeighbors.slice(0, 2).map((atom) => Math.atan2(atom.y - carbon.y, atom.x - carbon.x));
+      const oxygenAngle = Math.atan2(oxygen.y - carbon.y, oxygen.x - carbon.x);
+      const angleA = angleDistance(oxygenAngle, angles[0]);
+      const angleB = angleDistance(oxygenAngle, angles[1]);
+      if (Math.abs(angleA - 2.09) > 0.35 || Math.abs(angleB - 2.09) > 0.35) fail("Restored ketone should keep roughly 120-degree carbonyl geometry.");
+    }
+  });
+});
+
+audit("enolate alkylation scans multifunctional electrophiles for a valid primary chloride", function () {
+  const enolate = custom("test-multifunctional-enolate", "ethyl acetoacetate lithium enolate", {
+    atoms: [
+      { id: "c1", element: "C", x: 0, y: 0 },
+      { id: "o1", element: "O", x: -58, y: -34 },
+      { id: "c2", element: "C", x: 58, y: 34 },
+      { id: "c3", element: "C", x: 116, y: 0 },
+      { id: "o2", element: "O", x: 116, y: -58, charge: -1 },
+      { id: "c4", element: "C", x: 174, y: 34 },
+      { id: "c5", element: "C", x: -116, y: 34 },
+      { id: "c6", element: "C", x: -174, y: 0 },
+      { id: "li1", element: "Li", x: 150, y: -92, charge: 1 }
+    ],
+    bonds: [
+      { id: "b1", from: "c1", to: "o1", order: "double" },
+      { id: "b2", from: "c1", to: "c2", order: "single" },
+      { id: "b3", from: "c2", to: "c3", order: "double" },
+      { id: "b4", from: "c3", to: "o2", order: "single" },
+      { id: "b5", from: "c3", to: "c4", order: "single" },
+      { id: "b6", from: "c1", to: "c5", order: "single" },
+      { id: "b7", from: "c5", to: "c6", order: "single" }
+    ]
+  });
+  const electrophile = custom("test-phenyl-alkenyl-chloride", "phenyl alkenyl primary chloride", {
+    atoms: [
+      { id: "ph1", element: "C", x: 0, y: -58 },
+      { id: "ph2", element: "C", x: 50, y: -29 },
+      { id: "ph3", element: "C", x: 50, y: 29 },
+      { id: "ph4", element: "C", x: 0, y: 58 },
+      { id: "ph5", element: "C", x: -50, y: 29 },
+      { id: "ph6", element: "C", x: -50, y: -29 },
+      { id: "v1", element: "C", x: 108, y: 20 },
+      { id: "v2", element: "C", x: 166, y: -14 },
+      { id: "c1", element: "C", x: 224, y: 20 },
+      { id: "cl1", element: "Cl", x: 282, y: -14 },
+      { id: "m1", element: "C", x: 108, y: 78 }
+    ],
+    bonds: [
+      { id: "p1", from: "ph1", to: "ph2", order: "single" },
+      { id: "p2", from: "ph2", to: "ph3", order: "double" },
+      { id: "p3", from: "ph3", to: "ph4", order: "single" },
+      { id: "p4", from: "ph4", to: "ph5", order: "double" },
+      { id: "p5", from: "ph5", to: "ph6", order: "single" },
+      { id: "p6", from: "ph6", to: "ph1", order: "double" },
+      { id: "b1", from: "ph3", to: "v1", order: "single" },
+      { id: "b2", from: "v1", to: "v2", order: "double" },
+      { id: "b3", from: "v2", to: "c1", order: "single" },
+      { id: "b4", from: "c1", to: "cl1", order: "single" },
+      { id: "b5", from: "v1", to: "m1", order: "single" }
+    ]
+  });
+  const product = applyReactionRules(enolate, [electrophile.id], [electrophile]);
+  expectProductCount(product, 2, "enolate + multifunctional primary chloride");
+  if (atomCount(product, "Cl") !== 0) fail("Multifunctional SN2 product should expel chloride.");
+  productParts(product).forEach((part) => {
+    if (!part.graph.bonds.some((bond) => bond.order === "double" && bothElements(part.graph, bond, "C", "C"))) fail("Spectator alkene should remain in multifunctional electrophile product.");
+    const aromaticDoubleBonds = part.graph.bonds.filter((bond) => bond.order === "double" && bothElements(part.graph, bond, "C", "C")).length;
+    if (aromaticDoubleBonds < 4) fail("Phenyl/alkene pi bonds should be preserved in the alkylation product.");
+  });
+});
+
+audit("acidic workup removes spectator counterion from anionic intermediates", function () {
+  const acetone = custom("test-acetone-workup", "acetone", graphFromSpec({ n: 3, group: "ketone", loc: 2 }));
+  const enolate = applyReactionRules(acetone, ["lda"]);
+  const product = applyReactionRules(enolate, ["h3o"]);
+  expectProduct(product, "enolate + H3O+");
+  if (product.graph.atoms.some((atom) => ["Li", "Na", "K", "Mg", "Cu"].includes(atom.element))) fail("Acidic workup should remove spectator metal ions after neutralization.");
+  if (product.graph.atoms.some((atom) => atom.charge < 0)) fail("Acidic workup should neutralize the anion.");
+});
+
+audit("alkynes participate in reductions additions and oxidations", function () {
+  const but2yne = custom("test-audit-but-2-yne", "but-2-yne", graphFromSpec({ n: 4, group: "alkyne", loc: 2 }));
+  const lindlar = applyReactionRules(but2yne, ["lindlar"]);
+  expectBondOrder(lindlar, "double", "but-2-yne + Lindlar");
+  const lindlarBond = lindlar.graph.bonds.find((bond) => bond.order === "double" && bothElements(lindlar.graph, bond, "C", "C"));
+  if (lindlarBond.stereo !== "Z") fail("Lindlar should produce Z alkene internally.");
+  const dissolving = applyReactionRules(but2yne, ["na-nh3"]);
+  const dissolvingBond = dissolving.graph.bonds.find((bond) => bond.order === "double" && bothElements(dissolving.graph, bond, "C", "C"));
+  if (dissolvingBond.stereo !== "E") fail("Dissolving metal reduction should produce E alkene internally.");
+  expectNoBondOrder(applyReactionRules(but2yne, ["h2-pd"]), "triple", "alkyne full hydrogenation");
+  expectNoBondOrder(applyReactionRules(but2yne, ["o3-h2o2"]), "triple", "alkyne ozonolysis");
+  const hbrVinyl = applyReactionRules(but2yne, ["hbr"]);
+  expectProductCount(hbrVinyl, 2, "one equivalent HBr to internal alkyne");
+  expectBondOrder(hbrVinyl, "double", "one equivalent HBr to alkyne");
+  if (atomCount(hbrVinyl, "Br") !== 2) fail("Each vinyl bromide stereoisomer should contain one bromine.");
+  const terminalHbr = applyReactionRules(custom("test-audit-propyne-hbr", "propyne", graphFromSpec({ n: 3, group: "alkyne", loc: 1 })), ["hbr"]);
+  expectProductCount(terminalHbr, 1, "one equivalent HBr to terminal alkyne");
+  state.assumeExcess = true;
+  const excessHbr = applyReactionRules(but2yne, ["hbr"]);
+  expectNoBondOrder(excessHbr, "double", "excess HBr to alkyne");
+  if (atomCount(excessHbr, "Br") !== 2) fail("Excess HBr to one alkyne should give a geminal dibromide.");
+});
+
+audit("alkyne hydroboration oxidation explains enol tautomerization", function () {
+  const pent1yne = custom("test-pent-1-yne-hb", "pent-1-yne", graphFromSpec({ n: 5, group: "alkyne", loc: 1 }));
+  const terminalProduct = applyReactionRules(pent1yne, ["bh3-h2o2"]);
+  expectClass(terminalProduct, "aldehyde", "terminal alkyne + hydroboration oxidation");
+  expectNoteIncludes(terminalProduct, ["enol", "tautomerizes", "aldehydes"], "terminal alkyne hydroboration note");
+  if (!terminalProduct.graph.atoms.some((atom) => atom.element === "H")) fail("Terminal alkyne hydroboration should show the aldehyde hydrogen explicitly.");
+
+  const pent2yne = custom("test-pent-2-yne-hb", "pent-2-yne", graphFromSpec({ n: 5, group: "alkyne", loc: 2 }));
+  const internalProduct = applyReactionRules(pent2yne, ["bh3-h2o2"]);
+  expectClass(internalProduct, "ketone", "internal alkyne + hydroboration oxidation");
+  expectNoteIncludes(internalProduct, ["enol", "tautomerizes", "ketones"], "internal alkyne hydroboration note");
+});
+
+audit("expanded chemistry sweep catches common reaction-family expectations", function () {
+  const propene = custom("sweep-propene", "prop-1-ene", graphFromSpec({ n: 3, group: "alkene", loc: 1 }));
+  expectProductCount(applyReactionRules(propene, ["hbr"]), 1, "propene + HBr nonchiral Markovnikov product");
+  expectProductCount(applyReactionRules(propene, ["mcpba"]), 2, "propene + mCPBA racemic epoxide pair");
+  expectAnyGroup(applyReactionRules(propene, ["h2-pd"]), ["alkane"], "propene + H2/Pd");
+  expectNoReaction(applyReactionRules(benzene(), ["hbr"]), "benzene + HBr");
+
+  const terminalAlkyne = custom("sweep-propyne", "propyne", graphFromSpec({ n: 3, group: "alkyne", loc: 1 }));
+  const acetylide = applyReactionRules(terminalAlkyne, ["nah"]);
+  expectClass(acetylide, "acetylide", "terminal alkyne + NaH");
+  expectChargeNearCounterion(acetylide, "C", "Na", "terminal alkyne acetylide");
+  expectNoReaction(applyReactionRules(custom("sweep-butane", "butane", graphFromSpec({ n: 4, group: "alkane" })), ["nah"]), "alkane + NaH");
+
+  const thiol = custom("sweep-ethanethiol", "ethanethiol", {
+    atoms: [
+      { id: "c1", element: "C", x: 0, y: 0 },
+      { id: "c2", element: "C", x: 58, y: 34 },
+      { id: "s1", element: "S", x: 116, y: 0 }
+    ],
+    bonds: [
+      { id: "b1", from: "c1", to: "c2", order: "single" },
+      { id: "b2", from: "c2", to: "s1", order: "single" }
+    ]
+  });
+  const thiolate = applyReactionRules(thiol, ["naoh"]);
+  expectClass(thiolate, "thiolate", "thiol + NaOH");
+  expectChargeNearCounterion(thiolate, "S", "Na", "thiolate counterion");
+
+  const ethylamine = custom("sweep-ethylamine", "ethylamine", {
+    atoms: [
+      { id: "c1", element: "C", x: 0, y: 0 },
+      { id: "c2", element: "C", x: 58, y: 34 },
+      { id: "n1", element: "N", x: 116, y: 0 }
+    ],
+    bonds: [
+      { id: "b1", from: "c1", to: "c2", order: "single" },
+      { id: "b2", from: "c2", to: "n1", order: "single" }
+    ]
+  });
+  expectClass(applyReactionRules(ethylamine, ["h3o"]), "ammonium", "amine + H3O+");
+
+  const acetone = custom("sweep-acetone", "acetone", graphFromSpec({ n: 3, group: "ketone", loc: 2 }));
+  expectClass(applyReactionRules(acetone, ["nabh4"]), "alkoxide", "acetone + NaBH4");
+  expectClass(applyReactionRules(acetone, ["nabh4", "h3o"]), "secondary alcohol", "acetone + NaBH4/H3O+");
+  expectNoReaction(applyReactionRules(acetone, ["pcc"]), "ketone + PCC");
+  const propanal = custom("sweep-propanal", "propanal", graphFromSpec({ n: 3, group: "aldehyde", loc: 1 }));
+  expectClass(applyReactionRules(propanal, ["jones"]), "carboxylic acid", "aldehyde + Jones");
+
+  const propanol = custom("sweep-propanol", "propan-1-ol", graphFromSpec({ n: 3, group: "alcohol", loc: 1 }));
+  expectClass(applyReactionRules(propanol, ["socl2"]), "alkyl chloride", "alcohol + SOCl2");
+  expectClass(applyReactionRules(propanol, ["pbr3"]), "alkyl bromide", "alcohol + PBr3");
+  const tertiaryAlcohol = custom("sweep-tert-alcohol", "2-methylbutan-2-ol", {
+    atoms: [
+      { id: "c1", element: "C", x: 0, y: 0 },
+      { id: "c2", element: "C", x: 58, y: 34 },
+      { id: "c3", element: "C", x: 116, y: 0 },
+      { id: "c4", element: "C", x: 58, y: -34 },
+      { id: "o1", element: "O", x: 58, y: 92 }
+    ],
+    bonds: [
+      { id: "b1", from: "c1", to: "c2", order: "single" },
+      { id: "b2", from: "c2", to: "c3", order: "single" },
+      { id: "b3", from: "c2", to: "c4", order: "single" },
+      { id: "b4", from: "c2", to: "o1", order: "single" }
+    ]
+  });
+  expectNoReaction(applyReactionRules(tertiaryAlcohol, ["pbr3"]), "tertiary alcohol + PBr3");
+  expectNoReaction(applyReactionRules(tertiaryAlcohol, ["socl2"]), "tertiary alcohol + SOCl2");
+  const mixedAlcohol = custom("sweep-secondary-plus-tertiary-alcohol", "secondary and tertiary alcohol", {
+    atoms: [
+      { id: "c1", element: "C", x: 0, y: 0 },
+      { id: "c2", element: "C", x: 58, y: 34 },
+      { id: "c3", element: "C", x: 116, y: 0 },
+      { id: "c4", element: "C", x: 58, y: -34 },
+      { id: "o1", element: "O", x: 58, y: 92 },
+      { id: "c5", element: "C", x: 174, y: 34 },
+      { id: "o2", element: "O", x: 174, y: 92 }
+    ],
+    bonds: [
+      { id: "b1", from: "c1", to: "c2", order: "single" },
+      { id: "b2", from: "c2", to: "c3", order: "single" },
+      { id: "b3", from: "c2", to: "c4", order: "single" },
+      { id: "b4", from: "c2", to: "o1", order: "single" },
+      { id: "b5", from: "c3", to: "c5", order: "single" },
+      { id: "b6", from: "c5", to: "o2", order: "single" }
+    ]
+  });
+  const mixedProduct = applyReactionRules(mixedAlcohol, ["pbr3"]);
+  expectClass(mixedProduct, "alkyl bromide", "PBr3 skips tertiary alcohol but reacts at secondary alcohol");
+  if (mixedProduct.graph.atoms.some((atom) => atom.id === "o1" && atom.element !== "O")) fail("PBr3 should not replace the tertiary alcohol oxygen.");
+});
+
+`reaction audit ok (${cases} cases)`;

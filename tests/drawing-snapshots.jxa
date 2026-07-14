@@ -1,0 +1,291 @@
+ObjC.import("Foundation");
+
+const noop = function () {};
+const mockClassList = { add: noop, remove: noop, toggle: noop, contains: function () { return false; } };
+const mockElement = {
+  hidden: true,
+  innerHTML: "",
+  textContent: "",
+  className: "",
+  classList: mockClassList,
+  dataset: {},
+  style: {},
+  addEventListener: noop,
+  appendChild: function (child) { this.lastChild = child; },
+  querySelector: function () { return mockElement; },
+  querySelectorAll: function () { return []; },
+  getBoundingClientRect: function () { return { left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 }; }
+};
+
+var document = {
+  querySelector: function () { return mockElement; },
+  querySelectorAll: function () { return []; },
+  createElement: function () { return Object.assign({}, mockElement, { innerHTML: "", setAttribute: noop }); },
+  addEventListener: noop,
+  body: { classList: mockClassList }
+};
+var window = {
+  setTimeout: noop,
+  requestAnimationFrame: function (fn) { fn(); },
+  JSApplet: null,
+  localStorage: { getItem: function () { return null; }, setItem: noop }
+};
+
+const source = $.NSString.stringWithContentsOfFileEncodingError("/Users/jonathangabriel/Coding/orgo-lab/app.js", $.NSUTF8StringEncoding, null).js;
+eval(source.split("workspace.addEventListener")[0]
+  .replace("const reagents = [", "var reagents = [")
+  .replace("const state = {", "var state = {"));
+
+function fail(message) {
+  throw new Error(message);
+}
+
+function custom(id, name, graph) {
+  const inferred = inferMolecule(graph);
+  return annotateMolecule({ id, name, formula: inferred.formula, functionalClass: inferred.functionalClass, svg: "custom", graph });
+}
+
+function assertCleanDrawing(product, label) {
+  if (!product || product.noProduct) fail(`${label}: expected a product.`);
+  if (product.svg === "composite") {
+    product.products.forEach((part, index) => assertCleanDrawing(part, `${label} product ${index + 1}`));
+    return;
+  }
+  const errors = validateProductGraph(product.graph);
+  if (errors.length) fail(`${label}: invalid graph ${errors.join("; ")}`);
+  const graph = layoutGraphForRendering(product.graph);
+  graph.bonds.forEach((bond) => {
+    const a = atomById(graph, bond.from);
+    const b = atomById(graph, bond.to);
+    if (["Na", "Li", "K"].includes(a?.element) || ["Na", "Li", "K"].includes(b?.element)) fail(`${label}: counterion was bonded.`);
+    const length = Math.hypot(a.x - b.x, a.y - b.y);
+    const min = a.element === "H" || b.element === "H" ? 34 : 43;
+    if (length < min || length > 76) fail(`${label}: nonstandard bond length ${length.toFixed(1)}.`);
+  });
+  graph.atoms.forEach((atom, index) => {
+    graph.atoms.slice(index + 1).forEach((other) => {
+      if (graph.bonds.some((bond) => sameBond(bond, atom.id, other.id))) return;
+      if (["Na", "Li", "K"].includes(atom.element) || ["Na", "Li", "K"].includes(other.element)) return;
+      const distance = Math.hypot(atom.x - other.x, atom.y - other.y);
+      if (distance < 24) fail(`${label}: overlapping atoms ${atom.element}/${other.element}.`);
+    });
+  });
+  graph.bonds.forEach((bond) => {
+    if (bond.stereo && !["wedge", "dash", "E", "Z"].includes(bond.stereo)) fail(`${label}: invented/unknown stereo marker.`);
+  });
+  graph.atoms.filter((atom) => atom.element === "O").forEach((oxygen) => {
+    const bonds = bondsForAtom(graph, oxygen.id).filter((bond) => bond.order === "single");
+    if (bonds.length !== 2) return;
+    const neighbors = bonds.map((bond) => otherAtom(graph, bond, oxygen.id)).filter((atom) => atom && !["Na", "Li", "K"].includes(atom.element));
+    if (neighbors.length !== 2) return;
+    const first = Math.atan2(neighbors[0].y - oxygen.y, neighbors[0].x - oxygen.x);
+    const second = Math.atan2(neighbors[1].y - oxygen.y, neighbors[1].x - oxygen.x);
+    if (angleDistance(first, second) > 2.55) fail(`${label}: oxygen rendered with linear geometry.`);
+  });
+  assertNoStraightCarbonChains(graph, label);
+}
+
+function assertNoStraightCarbonChains(graph, label) {
+  const cyclicIds = new Set(covalentHeavyComponents(graph)
+    .filter((component) => componentHasCycle(graph, component))
+    .flat());
+  graph.atoms
+    .filter((atom) => atom.element === "C" && !cyclicIds.has(atom.id))
+    .forEach((carbon) => {
+      const neighbors = bondsForAtom(graph, carbon.id)
+        .filter((bond) => bond.order === "single" && !bondAdjacentToMultipleBond(graph, bond))
+        .map((bond) => otherAtom(graph, bond, carbon.id))
+        .filter((atom) => atom?.element === "C" && !cyclicIds.has(atom.id));
+      for (let firstIndex = 0; firstIndex < neighbors.length - 1; firstIndex += 1) {
+        for (let secondIndex = firstIndex + 1; secondIndex < neighbors.length; secondIndex += 1) {
+          const first = neighbors[firstIndex];
+          const second = neighbors[secondIndex];
+          const firstAngle = Math.atan2(first.y - carbon.y, first.x - carbon.x);
+          const secondAngle = Math.atan2(second.y - carbon.y, second.x - carbon.x);
+          if (angleDistance(firstAngle, secondAngle) > 2.78) fail(`${label}: long straight carbon-chain segment through ${carbon.id}.`);
+        }
+      }
+    });
+}
+
+function assertEtherConventional(product) {
+  const graph = layoutGraphForRendering(product.graph);
+  const oxygen = graph.atoms.find((atom) => atom.element === "O" && bondsForAtom(graph, atom.id).filter((bond) => otherAtom(graph, bond, atom.id)?.element === "C").length === 2);
+  if (!oxygen) fail("Williamson ether: product should have oxygen between two carbon groups.");
+  const carbonNeighbors = bondsForAtom(graph, oxygen.id).map((bond) => otherAtom(graph, bond, oxygen.id)).filter((atom) => atom?.element === "C");
+  const angle = angleDistance(
+    Math.atan2(carbonNeighbors[0].y - oxygen.y, carbonNeighbors[0].x - oxygen.x),
+    Math.atan2(carbonNeighbors[1].y - oxygen.y, carbonNeighbors[1].x - oxygen.x)
+  );
+  if (angle < 1.55) fail("Williamson ether: R-O-R angle should be visibly open and conventional.");
+  if (!graph.atoms.some((atom) => {
+    if (atom.element !== "C") return false;
+    const neighbors = bondsForAtom(graph, atom.id).map((bond) => otherAtom(graph, bond, atom.id)).filter(Boolean);
+    return neighbors.filter((neighbor) => neighbor.element === "C").length === 2
+      && neighbors.some((neighbor) => neighbor.element === "O");
+  })) {
+    fail("Williamson ether: isopropyl branching was not preserved.");
+  }
+}
+
+const isopropanol = custom("test-isopropanol", "propan-2-ol", graphFromSpec({ n: 3, group: "alcohol", loc: 2 }));
+const isopropoxide = applyReactionRules(isopropanol, ["nah"]);
+assertCleanDrawing(isopropoxide, "alkoxide drawing");
+if (!layoutGraphForRendering(isopropoxide.graph).atoms.some((atom) => ["Na", "Li", "K"].includes(atom.element) && atom.charge > 0)) {
+  fail("Alkoxide drawing: counterion should remain close but unbonded.");
+}
+const isopropoxideLayout = layoutGraphForRendering(isopropoxide.graph);
+const isoOxygen = isopropoxideLayout.atoms.find((atom) => atom.element === "O" && atom.charge < 0);
+const isoCarbon = bondsForAtom(isopropoxideLayout, isoOxygen.id).map((bond) => otherAtom(isopropoxideLayout, bond, isoOxygen.id)).find((atom) => atom?.element === "C");
+const isoCarbonNeighbors = bondsForAtom(isopropoxideLayout, isoCarbon.id).map((bond) => otherAtom(isopropoxideLayout, bond, isoCarbon.id)).filter((atom) => atom?.element === "C");
+const summed = isoCarbonNeighbors.map((atom) => {
+  const dx = atom.x - isoCarbon.x;
+  const dy = atom.y - isoCarbon.y;
+  const length = Math.hypot(dx, dy) || 1;
+  return { x: dx / length, y: dy / length };
+}).reduce((sum, vector) => ({ x: sum.x + vector.x, y: sum.y + vector.y }), { x: 0, y: 0 });
+const idealOAngle = Math.atan2(-summed.y, -summed.x);
+const actualOAngle = Math.atan2(isoOxygen.y - isoCarbon.y, isoOxygen.x - isoCarbon.x);
+if (angleDistance(idealOAngle, actualOAngle) > 0.18) fail("Secondary alkoxide oxygen should sit on the centered 120-degree branch.");
+
+const alcoholSvg = graphSvg(isopropanol.graph);
+const oxygenText = alcoholSvg.match(/<text x="([^"]+)" y="[^"]+" text-anchor="middle"[^>]*>O<\/text>/);
+const hydrogenText = alcoholSvg.match(/<text x="([^"]+)" y="[^"]+" text-anchor="(?:start|end)"[^>]*>H<\/text>/);
+if (!oxygenText || !hydrogenText) fail("Alcohol drawing should show a close implicit O-H label.");
+if (Math.abs(Number(hydrogenText[1]) - Number(oxygenText[1])) > 14) fail("Alcohol H label drifted too far from oxygen.");
+if (!alcoholSvg.includes('font-size="18"') || !alcoholSvg.includes(">H</text>")) fail("Alcohol H should be the same visual height as the O label.");
+
+const thiol = custom("test-ethanethiol", "ethanethiol", {
+  atoms: [
+    { id: "c1", element: "C", x: 0, y: 0 },
+    { id: "c2", element: "C", x: 58, y: 34 },
+    { id: "s1", element: "S", x: 116, y: 0 }
+  ],
+  bonds: [
+    { id: "b1", from: "c1", to: "c2", order: "single" },
+    { id: "b2", from: "c2", to: "s1", order: "single" }
+  ]
+});
+if (!graphSvg(thiol.graph).includes(">H</text>")) fail("Thiols should render the implicit S-H hydrogen.");
+
+const leftAmine = custom("test-left-amine", "ethylamine drawn right-to-left", {
+  atoms: [
+    { id: "n1", element: "N", x: 0, y: 0 },
+    { id: "c1", element: "C", x: 58, y: 34 },
+    { id: "c2", element: "C", x: 116, y: 0 }
+  ],
+  bonds: [
+    { id: "b1", from: "n1", to: "c1", order: "single" },
+    { id: "b2", from: "c1", to: "c2", order: "single" }
+  ]
+});
+const amineSvg = graphSvg(leftAmine.graph);
+const nitrogenText = amineSvg.match(/<text x="([^"]+)" y="[^"]+" text-anchor="middle"[^>]*>N<\/text>/);
+const h2Text = amineSvg.match(/<text x="([^"]+)" y="[^"]+" text-anchor="end"[^>]*>H<tspan/);
+if (!nitrogenText || !h2Text || Math.abs(Number(nitrogenText[1]) - Number(h2Text[1])) > 16) fail("Left-side H2N should keep hydrogens close to nitrogen.");
+
+const bromopropane = custom("test-1-bromopropane", "1-bromopropane", graphFromSpec({ n: 3, group: "haloalkane", loc: 1, halogen: "Br" }));
+const ether = applyReactionRules(isopropoxide, [bromopropane.id], [bromopropane]);
+assertCleanDrawing(ether, "Williamson ether");
+assertEtherConventional(ether);
+
+const hydroxideSn2 = applyReactionRules(bromopropane, ["naoh"]);
+assertCleanDrawing(hydroxideSn2, "SN2 alcohol");
+
+const secondaryBromide = custom("test-2-bromobutane", "2-bromobutane", graphFromSpec({ n: 4, group: "haloalkane", loc: 2, halogen: "Br" }));
+const e2 = applyReactionRules(secondaryBromide, ["kotbu"]);
+assertCleanDrawing(e2, "E2 alkene");
+if (!e2.functionalGroups.includes("alkene")) fail("E2 should create an alkene.");
+
+const alkene = custom("test-but-1-ene", "but-1-ene", graphFromSpec({ n: 4, group: "alkene", loc: 1 }));
+state.starting = { ...alkene, role: "starting", instanceId: "test-starting" };
+state.showCompatibleReagents = true;
+if (!reagentIsCompatibleWithCurrentStarting(reagents.find((item) => item.id === "hbr"))) fail("Compatibility setting should mark HBr for an alkene.");
+if (reagentIsCompatibleWithCurrentStarting(reagents.find((item) => item.id === "swern"))) fail("Compatibility setting should not mark Swern for an alkene.");
+state.showCompatibleReagents = false;
+const epoxide = applyReactionRules(alkene, ["mcpba"]);
+assertCleanDrawing(epoxide, "epoxide formation");
+const opened = applyReactionRules(epoxide.products ? epoxide.products[0] : epoxide, ["naoh"]);
+assertCleanDrawing(opened, "epoxide opening");
+
+const mesylated = applyReactionRules(isopropoxide, ["mesylate"]);
+assertCleanDrawing(mesylated, "alcohol mesylation");
+const tosylated = applyReactionRules(isopropoxide, ["tosylate"]);
+assertCleanDrawing(tosylated, "alcohol tosylation");
+
+const acetone = custom("test-acetone", "acetone", graphFromSpec({ n: 3, group: "ketone", loc: 2 }));
+const reduction = applyReactionRules(acetone, ["nabh4"]);
+assertCleanDrawing(reduction, "hydride reduction");
+
+const propanolForAldehyde = custom("test-propanol-aldehyde-render", "propan-1-ol", graphFromSpec({ n: 3, group: "alcohol", loc: 1 }));
+const pccAldehyde = applyReactionRules(propanolForAldehyde, ["pcc"]);
+assertCleanDrawing(pccAldehyde, "non-formaldehyde aldehyde");
+if (pccAldehyde.graph.atoms.filter((atom) => atom.element === "H").length < 1) fail("Aldehyde chemistry graph should still retain aldehydic H information.");
+if (graphSvg(pccAldehyde.graph).includes(">H</text>")) fail("Non-formaldehyde aldehydes should keep the aldehydic H implicit in the drawing to avoid overlap.");
+const formaldehydeDrawing = custom("test-formaldehyde-render", "formaldehyde", graphFromSpec({ n: 1, group: "aldehyde", loc: 1 }));
+if ((graphSvg(formaldehydeDrawing.graph).match(/>H<\/text>/g) || []).length !== 2) fail("Formaldehyde should still show its two hydrogens.");
+
+const enolate = applyReactionRules(acetone, ["lda"]);
+const aldehyde = custom("test-propanal", "propanal", graphFromSpec({ n: 3, group: "aldehyde", loc: 1 }));
+const aldol = applyReactionRules(enolate, [aldehyde.id], [aldehyde]);
+assertCleanDrawing(aldol, "aldol addition");
+
+const propanalAcetal = applyReactionRules(aldehyde, ["etoh", "etoh", "h2so4"]);
+assertCleanDrawing(propanalAcetal, "aldehyde acetal");
+if (propanalAcetal.graph.atoms.some((atom) => atom.element === "H")) fail("Aldehyde acetal drawing should use an implicit aldehydic hydrogen.");
+
+const propene = custom("test-propene", "prop-1-ene", graphFromSpec({ n: 3, group: "alkene", loc: 1 }));
+const hydroboration = applyReactionRules(propene, ["bh3-h2o2"]);
+const hydroborationProducts = hydroboration.products || [hydroboration];
+if (hydroborationProducts.some((product) => product.graph.atoms.some((atom) => atom.element === "H"))) {
+  fail("Hydroboration should not explicitly wedge/dash an added H unless that carbon is stereogenic.");
+}
+
+["hbr", "hcl", "h3o", "h2o", "h2so4", "tsoh", "bh3", "h2o2", "hydroxide", "h2", "pdc", "o3", "jones", "socl2", "pbr3"].forEach((kind) => {
+  const svg = reagentSvg(kind);
+  if (svg.includes("<line") || svg.includes("<polyline") || svg.includes("<polygon")) fail(`${kind} should render as an exam-style formula, not a drawn structure.`);
+});
+if (!reagentSvg("h2o").includes('baseline') && !reagentSvg("h2o").includes('font-size="11"')) fail("Formula reagents should use subscript-style numbers.");
+if (!reagentSvg("hydroxide").includes("<circle") || !reagentSvg("hydroxide").includes(">O</text>")) fail("NaOH should use circled charges with the negative charge by oxygen.");
+if (!reagentSvg("br2").includes(">Br</text>") || !reagentSvg("br2").includes('font-size="11"')) fail("Bromine reagent should render as Br2 with subscript.");
+if (!reagentIsFormulaOnly(reagents.find((item) => item.id === "hbr"))) fail("Formula-only reagents should be classified for compact sidebar tiles.");
+const aceticAnhydrideSvg = reagentSvg("aceticAnhydride");
+if (aceticAnhydrideSvg.includes("Ac") || !aceticAnhydrideSvg.includes("<line") || aceticAnhydrideSvg.split(">O</text>").length < 4) {
+  fail("Acetic anhydride should render as the drawn anhydride structure, not Ac2O.");
+}
+const pdcSvg = reagentSvg("pdc");
+if (!pdcSvg.includes(">Pd</text>") || !pdcSvg.includes(">/</text>") || !pdcSvg.includes(">C</text>")) fail("Pd/C catalyst should be written as Pd/C.");
+if (reagentSvg("h2").match(/viewBox="0 0 ([0-9]+)/)[1] > 50) fail("H2 formula should be compact so it sits close to Pd/C.");
+
+const but2yne = custom("test-but-2-yne", "but-2-yne", graphFromSpec({ n: 4, group: "alkyne", loc: 2 }));
+const but2yneLayout = layoutGraphForRendering(but2yne.graph);
+const carbonYs = ["a1", "a2", "a3", "a4"].map((id) => atomById(but2yneLayout, id).y);
+if (Math.max(...carbonYs) - Math.min(...carbonYs) > 0.01) fail("But-2-yne should render as a straight line through the alkyne.");
+
+const pent2yne = custom("test-pent-2-yne", "pent-2-yne", graphFromSpec({ n: 5, group: "alkyne", loc: 2 }));
+const pent2yneLayout = layoutGraphForRendering(pent2yne.graph);
+if (Math.abs(atomById(pent2yneLayout, "a5").y - atomById(pent2yneLayout, "a4").y) < 8) fail("Carbons more than one atom away from an alkyne should resume normal zig-zag geometry.");
+
+const lindlarProduct = applyReactionRules(but2yne, ["lindlar"]);
+const lindlarBond = lindlarProduct.graph.bonds.find((bond) => bond.order === "double" && bothElements(lindlarProduct.graph, bond, "C", "C"));
+if (lindlarBond?.stereo !== "Z") fail("Poisoned catalyst hydrogenation should produce the Z alkene internally.");
+if (graphSvg(lindlarProduct.graph).includes(">Z</text>") || graphSvg(lindlarProduct.graph).includes(">E</text>")) fail("E/Z stereo labels should not be printed on the molecule drawing.");
+const lindlarLayout = layoutGraphForRendering(lindlarProduct.graph);
+if (Math.sign(atomById(lindlarLayout, "a1").y - atomById(lindlarLayout, "a2").y) !== Math.sign(atomById(lindlarLayout, "a4").y - atomById(lindlarLayout, "a3").y)) {
+  fail("Poisoned catalyst hydrogenation should draw the Z alkene with substituents on the same side.");
+}
+const dissolvingProduct = applyReactionRules(but2yne, ["na-nh3"]);
+const dissolvingBond = dissolvingProduct.graph.bonds.find((bond) => bond.order === "double" && bothElements(dissolvingProduct.graph, bond, "C", "C"));
+if (dissolvingBond?.stereo !== "E") fail("Dissolving metal reduction should produce the E alkene internally.");
+const dissolvingLayout = layoutGraphForRendering(dissolvingProduct.graph);
+if (Math.sign(atomById(dissolvingLayout, "a1").y - atomById(dissolvingLayout, "a2").y) === Math.sign(atomById(dissolvingLayout, "a4").y - atomById(dissolvingLayout, "a3").y)) {
+  fail("Dissolving metal reduction should draw the E alkene with substituents on opposite sides.");
+}
+const hept3yne = custom("test-hept-3-yne", "hept-3-yne", graphFromSpec({ n: 7, group: "alkyne", loc: 3 }));
+const heptDissolving = applyReactionRules(hept3yne, ["na-nh3"]);
+const heptLayout = layoutGraphForRendering(heptDissolving.graph);
+if (Math.abs(atomById(heptLayout, "a6").y - atomById(heptLayout, "a7").y) < 8) {
+  fail("Dissolving metal products should resume zig-zag geometry beyond the alkene substituent.");
+}
+
+"drawing snapshots ok";
