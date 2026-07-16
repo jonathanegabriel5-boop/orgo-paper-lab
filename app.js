@@ -1656,7 +1656,6 @@ function layoutGraphForRendering(graph) {
     atom.x = Number.isFinite(atom.x) ? atom.x : 0;
     atom.y = Number.isFinite(atom.y) ? atom.y : 0;
   });
-  suppressNonFormaldehydeAldehydeHydrogens(layout);
   const errors = validateProductGraph(layout);
   if (errors.length) {
     layout.layoutErrors = errors;
@@ -1670,6 +1669,7 @@ function layoutGraphForRendering(graph) {
   enforceCarbonChainZigzags(layout);
   enforceHeteroAttachedChainZigzags(layout);
   enforceTerminalHeteroAngles(layout);
+  normalizeExplicitAldehydeHydrogenPositions(layout);
   normalizeAcetalRings(layout);
   normalizeOpenAcetalSideChains(layout);
   placeCounterions(layout);
@@ -1677,22 +1677,48 @@ function layoutGraphForRendering(graph) {
   return layout;
 }
 
-function suppressNonFormaldehydeAldehydeHydrogens(graph) {
+function normalizeExplicitAldehydeHydrogenPositions(graph) {
   graph.atoms
     .filter((atom) => atom.element === "C")
     .forEach((carbon) => {
       const carbonyl = bondsForAtom(graph, carbon.id)
-        .find((bond) => bond.order === "double" && otherAtom(graph, bond, carbon.id)?.element === "O");
+        .map((bond) => ({ bond, atom: otherAtom(graph, bond, carbon.id) }))
+        .find((item) => item.bond.order === "double" && item.atom?.element === "O");
       if (!carbonyl) return;
       const carbonNeighbor = bondsForAtom(graph, carbon.id)
         .map((bond) => otherAtom(graph, bond, carbon.id))
         .find((atom) => atom?.element === "C");
-      if (!carbonNeighbor) return;
-      bondsForAtom(graph, carbon.id)
+      const hydrogens = bondsForAtom(graph, carbon.id)
         .map((bond) => otherAtom(graph, bond, carbon.id))
-        .filter((atom) => atom?.element === "H")
-        .map((atom) => atom.id)
-        .forEach((id) => removeAtom(graph, id));
+        .filter((atom) => atom?.element === "H");
+      if (!hydrogens.length) return;
+      const oxygenAngle = Math.atan2(carbonyl.atom.y - carbon.y, carbonyl.atom.x - carbon.x);
+      if (!carbonNeighbor) {
+        const angles = [oxygenAngle + (120 * Math.PI / 180), oxygenAngle - (120 * Math.PI / 180)];
+        hydrogens.slice(0, 2).forEach((hydrogen, index) => placeAtomAtAngle(hydrogen, carbon, angles[index] || angles[0], 46));
+        return;
+      }
+      const carbonAngle = Math.atan2(carbonNeighbor.y - carbon.y, carbonNeighbor.x - carbon.x);
+      const preferred = oppositeTrigonalAngle(oxygenAngle, carbonAngle);
+      const candidates = [
+        preferred,
+        oxygenAngle + (120 * Math.PI / 180),
+        oxygenAngle - (120 * Math.PI / 180),
+        carbonAngle + (120 * Math.PI / 180),
+        carbonAngle - (120 * Math.PI / 180)
+      ];
+      const best = candidates
+        .map((angle) => {
+          const x = carbon.x + Math.cos(angle) * 46;
+          const y = carbon.y + Math.sin(angle) * 46;
+          const minDistance = minOrDefault(graph.atoms
+            .filter((atom) => atom.id !== carbon.id && !hydrogens.some((hydrogen) => hydrogen.id === atom.id))
+            .map((atom) => Math.hypot(x - atom.x, y - atom.y)), 999);
+          const anglePenalty = angleDistance(angle, preferred) * 6;
+          return { angle, score: minDistance - anglePenalty };
+        })
+        .sort((a, b) => b.score - a.score)[0];
+      hydrogens.forEach((hydrogen) => placeAtomAtAngle(hydrogen, carbon, best.angle, 46));
     });
 }
 

@@ -221,7 +221,7 @@ const propanolForAldehyde = custom("test-propanol-aldehyde-render", "propan-1-ol
 const pccAldehyde = applyReactionRules(propanolForAldehyde, ["pcc"]);
 assertCleanDrawing(pccAldehyde, "non-formaldehyde aldehyde");
 if (pccAldehyde.graph.atoms.filter((atom) => atom.element === "H").length < 1) fail("Aldehyde chemistry graph should still retain aldehydic H information.");
-if (graphSvg(pccAldehyde.graph).includes(">H</text>")) fail("Non-formaldehyde aldehydes should keep the aldehydic H implicit in the drawing to avoid overlap.");
+if (!graphSvg(pccAldehyde.graph).includes(">H</text>")) fail("Non-formaldehyde aldehydes should show the aldehydic H when it can be placed cleanly.");
 const formaldehydeDrawing = custom("test-formaldehyde-render", "formaldehyde", graphFromSpec({ n: 1, group: "aldehyde", loc: 1 }));
 if ((graphSvg(formaldehydeDrawing.graph).match(/>H<\/text>/g) || []).length !== 2) fail("Formaldehyde should still show its two hydrogens.");
 
