@@ -418,6 +418,8 @@ audit("acid chloride reacts with water alcohol amine and hydride", function () {
   expectNoReaction(applyReactionRules(acidChloride, ["etoh"]), "acid chloride + one equivalent neutral ethanol without base");
   expectClass(applyReactionRules(acidChloride, ["etoh", "pyridine"]), "ester", "acid chloride + ethanol/pyridine");
   expectClass(applyReactionRules(acidChloride, ["nh3"]), "amide", "acid chloride + ammonia");
+  expectClass(applyReactionRules(acidChloride, ["nh3", "pyridine"]), "amide", "acid chloride + ammonia/pyridine");
+  expectNoteIncludes(applyReactionRules(acidChloride, ["nh3", "pyridine"]), ["Pyridine", "deprotonate", "HCl"], "acid chloride + ammonia/pyridine note");
   expectClass(applyReactionRules(acidChloride, ["nh3", "nh3"]), "amide", "acid chloride + two equivalents ammonia");
   const hydride = applyReactionRules(acidChloride, ["lialh4"]);
   expectClass(hydride, "alkoxide", "acid chloride + LiAlH4");

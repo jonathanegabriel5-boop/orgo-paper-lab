@@ -4599,7 +4599,7 @@ function reactAcidChloride(starting, reagentId, options = {}) {
     graph,
     name: acidChlorideProductName(starting.graph, reagentId),
     functionalClass: productClasses[reagentId],
-    note: `Nucleophilic acyl substitution: ${reagentNames[reagentId]} replaces chloride on the acid chloride to form a ${productClasses[reagentId]}.${reagentId === "nh3" ? " In exam-style notation, NH3 is treated as ammonia reagent/solution; excess ammonia neutralizes HCl to ammonium chloride." : reagentId === "meNH2" ? " A second equivalent of amine or another base neutralizes HCl." : ""}`
+    note: `Nucleophilic acyl substitution: ${reagentNames[reagentId]} replaces chloride on the acid chloride to form a ${productClasses[reagentId]}.${reagentId === "nh3" ? (options.hasBase ? " Pyridine/triethylamine can deprotonate the acylated ammonia intermediate and neutralize HCl." : " In exam-style notation, NH3 is treated as ammonia reagent/solution; excess ammonia neutralizes HCl to ammonium chloride.") : reagentId === "meNH2" ? " A second equivalent of amine or another base neutralizes HCl." : ""}`
   });
   return product;
 }
