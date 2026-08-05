@@ -4555,8 +4555,8 @@ function reactAcidChloride(starting, reagentId, options = {}) {
   if (["meoh", "etoh"].includes(reagentId) && !options.hasBase && !options.assumeExcess) {
     return noReactionProduct("Acid chloride acylation by a neutral alcohol needs a base such as pyridine/triethylamine or excess alcohol to neutralize HCl.");
   }
-  if (["nh3", "meNH2"].includes(reagentId) && options.equivalents < 2 && !options.assumeExcess) {
-    return noReactionProduct("Acid chloride acylation by ammonia or a primary amine needs at least 2 equivalents: one attacks and another neutralizes HCl.");
+  if (reagentId === "meNH2" && options.equivalents < 2 && !options.assumeExcess && !options.hasBase) {
+    return noReactionProduct("Acid chloride acylation by a primary amine needs at least 2 equivalents or another base: one amine attacks and another neutralizes HCl.");
   }
 
   const graph = cloneGraph(starting.graph);
@@ -4599,7 +4599,7 @@ function reactAcidChloride(starting, reagentId, options = {}) {
     graph,
     name: acidChlorideProductName(starting.graph, reagentId),
     functionalClass: productClasses[reagentId],
-    note: `Nucleophilic acyl substitution: ${reagentNames[reagentId]} replaces chloride on the acid chloride to form a ${productClasses[reagentId]}.${["nh3", "meNH2"].includes(reagentId) ? " A second equivalent of amine acts as base to neutralize HCl." : ""}`
+    note: `Nucleophilic acyl substitution: ${reagentNames[reagentId]} replaces chloride on the acid chloride to form a ${productClasses[reagentId]}.${reagentId === "nh3" ? " In exam-style notation, NH3 is treated as ammonia reagent/solution; excess ammonia neutralizes HCl to ammonium chloride." : reagentId === "meNH2" ? " A second equivalent of amine or another base neutralizes HCl." : ""}`
   });
   return product;
 }

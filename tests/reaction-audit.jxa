@@ -405,7 +405,7 @@ audit("unsymmetrical ketone reduction draws racemic alkoxide before workup", fun
 
 audit("amide reduces with LiAlH4 but not NaBH4", function () {
   const acidChloride = applyReactionRules(custom("test-acid-for-amide", "ethanoic acid", graphFromSpec({ n: 2, group: "carboxylic acid", loc: 1 })), ["socl2"]);
-  const amide = applyReactionRules(acidChloride, ["nh3", "nh3"]);
+  const amide = applyReactionRules(acidChloride, ["nh3"]);
   expectClass(amide, "amide", "acid chloride + ammonia");
   expectClass(applyReactionRules(amide, ["lialh4"]), "amine", "amide + LiAlH4");
   expectNoReaction(applyReactionRules(amide, ["nabh4"]), "amide + NaBH4");
@@ -417,7 +417,7 @@ audit("acid chloride reacts with water alcohol amine and hydride", function () {
   expectClass(applyReactionRules(acidChloride, ["h2o"]), "carboxylic acid", "acid chloride + water");
   expectNoReaction(applyReactionRules(acidChloride, ["etoh"]), "acid chloride + one equivalent neutral ethanol without base");
   expectClass(applyReactionRules(acidChloride, ["etoh", "pyridine"]), "ester", "acid chloride + ethanol/pyridine");
-  expectNoReaction(applyReactionRules(acidChloride, ["nh3"]), "acid chloride + one equivalent ammonia");
+  expectClass(applyReactionRules(acidChloride, ["nh3"]), "amide", "acid chloride + ammonia");
   expectClass(applyReactionRules(acidChloride, ["nh3", "nh3"]), "amide", "acid chloride + two equivalents ammonia");
   const hydride = applyReactionRules(acidChloride, ["lialh4"]);
   expectClass(hydride, "alkoxide", "acid chloride + LiAlH4");
@@ -590,6 +590,7 @@ audit("acid chlorides acylate alcohols and amines with required base/equivalents
   expectNoReaction(applyReactionRules(chloride, ["meoh"]), "benzoyl chloride + one equivalent methanol without base");
   expectClass(applyReactionRules(chloride, ["meoh", "pyridine"]), "ester", "benzoyl chloride + methanol/pyridine");
   expectNoReaction(applyReactionRules(chloride, ["meNH2"]), "benzoyl chloride + one equivalent methylamine");
+  expectClass(applyReactionRules(chloride, ["meNH2", "pyridine"]), "amide", "benzoyl chloride + methylamine/pyridine");
   expectClass(applyReactionRules(chloride, ["meNH2", "meNH2"]), "amide", "benzoyl chloride + two equivalents methylamine");
   state.assumeExcess = true;
   expectClass(applyReactionRules(chloride, ["meNH2"]), "amide", "benzoyl chloride + excess methylamine");
